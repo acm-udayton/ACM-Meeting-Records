@@ -88,6 +88,8 @@ Check out the <a href="https://github.com/acm-udayton/ACM-Meeting-Records/blob/m
 
 Visit localhost:8000 on the device that is running the server. Alternatively, visit your server's IP via port 8000 from another device on the network. 
 
+API documentation uses [Swagger UI](http://localhost:8000/openapi/swagger) by default. [Scalar](http://localhost:8000/openapi/scalar) is also available as an alternative interface to the same OpenAPI specification. See the [developer documentation](docs/DEVELOPMENT.md#flask-openapi3) for how to document API endpoints.
+
 #### Web Application
 * Accounts & Autgentication (sign up, log in, sign out, update, MFA)
 * Meeting Management (create, start, end, admin-only)
