@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 10/30/2026
+Last Modified: 11/1/2026
 
 File Purpose: Application factory for the project.
 """
@@ -22,6 +22,7 @@ from flask_login import current_user
 from flask_jwt_extended import get_jwt, verify_jwt_in_request
 from flask_openapi3 import OpenAPI, Info
 from flask_wtf import CSRFProtect
+from werkzeug.exceptions import HTTPException
 from app.models import Users
 
 from app.utils import is_admin, is_not_admin
@@ -102,9 +103,18 @@ def configure_logging():
 
 def register_error_handlers(app):
     """ Register Flask Error Handling. """
+    from .blueprints.api_v1.errors import (  # pylint: disable=import-outside-toplevel
+        http_error_response,
+        is_api_v1_request,
+    )
+
+    app.register_error_handler(HTTPException, http_error_response)
+
     @app.errorhandler(401)
     def authentication_required(e):
         """ Handle HTTP 401. """
+        if is_api_v1_request():
+            return http_error_response(e)
         app.logger.error(e)
         return render_template(
             "error.html",
@@ -115,6 +125,8 @@ def register_error_handlers(app):
     @app.errorhandler(403)
     def forbidden(e):
         """ Handle HTTP 403. """
+        if is_api_v1_request():
+            return http_error_response(e)
         app.logger.error(e)
         return render_template(
             "error.html",
@@ -125,6 +137,8 @@ def register_error_handlers(app):
     @app.errorhandler(404)
     def page_not_found(e):
         """ Handle HTTP 404. """
+        if is_api_v1_request():
+            return http_error_response(e)
         app.logger.error(e)
         return render_template(
             "error.html",
@@ -135,6 +149,8 @@ def register_error_handlers(app):
     @app.errorhandler(405)
     def method_not_allowed(e):
         """ Handle HTTP 405. """
+        if is_api_v1_request():
+            return http_error_response(e)
         app.logger.error(e)
         return render_template(
             "error.html",
@@ -260,6 +276,7 @@ def create_app(use_test_config=False):
     from .blueprints.auth import auth_bp # pylint: disable=import-outside-toplevel
     from .blueprints.main import main_bp # pylint: disable=import-outside-toplevel
     from .blueprints.api import api_bp # pylint: disable=import-outside-toplevel
+    from .blueprints.api_v1 import register_api_v1 # pylint: disable=import-outside-toplevel
     from .blueprints.mfa import mfa_bp # pylint: disable=import-outside-toplevel
     from .blueprints.polls import polls_bp # pylint: disable=import-outside-toplevel
     from .blueprints.jwt_api import jwt_bp # pylint: disable=import-outside-toplevel
@@ -268,6 +285,7 @@ def create_app(use_test_config=False):
     app.register_blueprint(mfa_bp, url_prefix="/mfa")
     app.register_blueprint(main_bp)
     app.register_blueprint(api_bp, url_prefix="/api")
+    register_api_v1(app)
     app.register_blueprint(polls_bp, url_prefix="/admin")
     app.register_api(jwt_bp, url_prefix="/api/v1/jwt")
 
