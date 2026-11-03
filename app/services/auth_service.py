@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 8/1/2026
+Last Modified: 11/3/2026
 
 File Purpose: Authentication service for the project.
 """
@@ -12,6 +12,9 @@ File Purpose: Authentication service for the project.
 # Standard library imports.
 from dataclasses import dataclass
 from enum import Enum
+import json
+from urllib import request as http
+from urllib.parse import urlencode
 
 # Third-party imports.
 from flask import current_app
@@ -56,6 +59,33 @@ class AccountViewData:
     num_codes: int
     start_semester: str | None
     grad_semester: str | None
+
+
+def verify_recaptcha(token: str, remote_addr: str | None) -> bool:
+    """Verify a signup CAPTCHA token, using the existing CAPTCHA configuration."""
+    if current_app.testing or not current_app.config.get("RECAPTCHA_ENABLED", True):
+        return True
+    if not token:
+        return False
+
+    private_key = current_app.config.get("RECAPTCHA_PRIVATE_KEY")
+    if not private_key:
+        raise ConnectionError("CAPTCHA verification is not configured.")
+    verify_server = current_app.config.get("RECAPTCHA_VERIFY_SERVER") or (
+        "https://www.google.com/recaptcha/api/siteverify"
+    )
+    data = urlencode({"secret": private_key, "response": token, "remoteip": remote_addr})
+    try:
+        with http.urlopen(verify_server, data.encode("utf-8"), timeout=5) as response:
+            result = json.load(response)
+    except (OSError, ValueError) as error:
+        raise ConnectionError("CAPTCHA verification is unavailable.") from error
+
+    if not isinstance(result, dict) or not isinstance(result.get("success"), bool):
+        raise ConnectionError("Invalid CAPTCHA verification response.")
+    if "invalid-input-secret" in (result.get("error-codes") or []):
+        raise ConnectionError("CAPTCHA verification is not configured correctly.")
+    return result["success"]
 
 
 def authenticate_user(username: str, password: str, remote_addr: str | None) -> AuthLoginResult:
