@@ -4,12 +4,14 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/2/2026
+Last Modified: 11/9/2026
 
 File Purpose: Register the versioned API and its shared response contract.
 """
 
 from flask_openapi3 import APIBlueprint, OpenAPI
+
+from app import csrf
 
 from .errors import (
     PROBLEM_MEDIA_TYPE,
@@ -30,7 +32,9 @@ def create_api_blueprint(name: str, import_name: str, **kwargs) -> APIBlueprint:
         },
     }
     responses.update(kwargs.pop("abp_responses", None) or {})
-    return APIBlueprint(name, import_name, abp_responses=responses, **kwargs)
+    blueprint = APIBlueprint(name, import_name, abp_responses=responses, **kwargs)
+    csrf.exempt(blueprint)
+    return blueprint
 
 
 def register_api_v1(app: OpenAPI) -> None:

@@ -4,14 +4,15 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/1/2026
+Last Modified: 11/9/2026
 
 File Purpose: Problem Details responses for the versioned API.
 """
 
 from flask import current_app, request
 from pydantic import BaseModel, Field, ValidationError
-from werkzeug.exceptions import HTTPException
+from werkzeug.datastructures import WWWAuthenticate
+from werkzeug.exceptions import HTTPException, Unauthorized
 
 API_V1_PREFIX = "/api/v1"
 PROBLEM_MEDIA_TYPE = "application/problem+json"
@@ -73,3 +74,11 @@ def validation_error_response(error: ValidationError):
         status=422,
         mimetype=PROBLEM_MEDIA_TYPE,
     )
+
+
+def authentication_error_response(_error):
+    """Represent JWT authentication failures using the versioned API error contract."""
+    return http_error_response(Unauthorized(
+        description="A valid access token for an active account is required.",
+        www_authenticate=WWWAuthenticate("Bearer"),
+    ))

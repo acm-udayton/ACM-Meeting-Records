@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/3/2026
+Last Modified: 11/9/2026
 
 File Purpose: Request and response schemas for the versioned API.
 """
@@ -60,14 +60,10 @@ class MeetingListResponse(RootModel[list[MeetingResponse]]):
     """Response model for the public meeting list."""
 
 
-class AccountRegistrationRequest(BaseModel):
-    """Account registration data, subject to the site's username policy."""
+class PasswordRequest(BaseModel):
+    """A new password and its matching confirmation."""
     model_config = ConfigDict(extra="forbid")
 
-    username: str = Field(
-        min_length=1, max_length=250,
-        description="Email address, or a username up to 64 characters when email is not required.",
-    )
     password: str = Field(
         min_length=1, max_length=128, repr=False,
         json_schema_extra={"format": "password", "writeOnly": True},
@@ -75,6 +71,22 @@ class AccountRegistrationRequest(BaseModel):
     confirm_password: str = Field(
         min_length=1, max_length=128, repr=False,
         json_schema_extra={"format": "password", "writeOnly": True},
+    )
+
+    @field_validator("confirm_password")
+    @classmethod
+    def validate_password_confirmation(cls, value: str, info: ValidationInfo) -> str:
+        """Require the password confirmation to match the submitted password."""
+        if "password" in info.data and value != info.data["password"]:
+            raise ValueError("Passwords must match.")
+        return value
+
+
+class AccountRegistrationRequest(PasswordRequest):
+    """Account registration data, subject to the site's username policy."""
+    username: str = Field(
+        min_length=1, max_length=250,
+        description="Email address, or a username up to 64 characters when email is not required.",
     )
     recaptcha_token: str = Field(
         default="", repr=False,
@@ -96,14 +108,6 @@ class AccountRegistrationRequest(BaseModel):
             raise ValueError("Username must be at most 64 characters long.")
         return value
 
-    @field_validator("confirm_password")
-    @classmethod
-    def validate_password_confirmation(cls, value: str, info: ValidationInfo) -> str:
-        """Require the password confirmation to match the submitted password."""
-        if "password" in info.data and value != info.data["password"]:
-            raise ValueError("Passwords must match.")
-        return value
-
 
 class AccountResponse(BaseModel):
     """Public account details returned after registration."""
@@ -113,3 +117,28 @@ class AccountResponse(BaseModel):
     username: str
     role: str
     activated: bool
+
+
+class AccountProfileResponse(AccountResponse):
+    """Current account details and MFA status."""
+    start_semester: str | None
+    grad_semester: str | None
+    mfa_active: bool
+    totp_active: bool
+    recovery_codes_remaining: int
+
+
+class AccountUpdateRequest(BaseModel):
+    """Update supplied semesters; null or an empty string clears a semester."""
+    model_config = ConfigDict(extra="forbid")
+
+    start_semester: str | None = Field(default=None, pattern=r"^(?:(?:FA|SP) [0-9]{4})?$")
+    grad_semester: str | None = Field(default=None, pattern=r"^(?:(?:FA|SP) [0-9]{4})?$")
+
+
+class PasswordChangeRequest(PasswordRequest):
+    """Verify the current password before setting a new one."""
+    current_password: str = Field(
+        min_length=1, repr=False,
+        json_schema_extra={"format": "password", "writeOnly": True},
+    )

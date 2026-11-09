@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 11/3/2026
+Last Modified: 11/9/2026
 
 File Purpose: Authentication service for the project.
 """
@@ -190,3 +190,13 @@ def update_account(
     update_user.graduated = grad_semester
     db.session.commit()
     return AuthOperationResult(statuses=(AuthResultStatus.SUCCESS,), user=update_user)
+
+
+def change_password(user: Users, current_password: str, password: str) -> AuthOperationResult:
+    """Change the password only after verifying the current password."""
+    if not user.check_password(current_password):
+        return AuthOperationResult(statuses=(AuthResultStatus.INVALID_PASSWORD,))
+
+    user.set_password(password)
+    db.session.commit()
+    return AuthOperationResult(statuses=(AuthResultStatus.SUCCESS,), user=user)
