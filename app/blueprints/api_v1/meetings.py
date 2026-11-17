@@ -4,23 +4,43 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/2/2026
+Last Modified: 11/17/2026
 
 File Purpose: Meeting routes for the versioned API.
 """
 
 # Third-party imports.
 from flask import abort, jsonify
+from flask_jwt_extended import get_jwt
 from flask_openapi3 import Tag
 
 # Local application imports.
-from app.services.api_service import get_public_meeting, get_public_meetings
+from app import jwt_admin_required
+from app.services.admin_service import AdminResultStatus, create_meeting, update_meeting_times
+from app.services.api_service import get_meeting, get_public_meeting, get_public_meetings
 from . import create_api_blueprint
 from .errors import PROBLEM_MEDIA_TYPE, ProblemDetails
-from .schemas import MeetingListResponse, MeetingPath, MeetingResponse
+from .schemas import (
+    MeetingCreateRequest,
+    MeetingListResponse,
+    MeetingPath,
+    MeetingResponse,
+    MeetingTimesUpdateRequest,
+    MeetingUpdateResponse,
+)
 
 meetings_bp = create_api_blueprint("meetings", __name__, url_prefix="/meetings")
 meeting_tag = Tag(name="Meetings")
+meeting_admin_responses = {
+    401: {
+        "description": "A valid access token for an active account is required.",
+        "content": {PROBLEM_MEDIA_TYPE: {"schema": ProblemDetails.model_json_schema()}},
+    },
+    403: {
+        "description": "Administrator access is required.",
+        "content": {PROBLEM_MEDIA_TYPE: {"schema": ProblemDetails.model_json_schema()}},
+    },
+}
 
 
 @meetings_bp.get("", tags=[meeting_tag], responses={200: MeetingListResponse})
@@ -49,3 +69,58 @@ def api_meeting(path: MeetingPath):
         abort(404, description="Meeting not found.")
     response = MeetingResponse.model_validate(meeting)
     return jsonify(response.model_dump(mode="json")), 200
+
+
+@meetings_bp.post(
+    "",
+    tags=[meeting_tag],
+    security=[{"Bearer": []}],
+    responses={201: MeetingResponse, **meeting_admin_responses},
+)
+@jwt_admin_required
+def api_create_meeting(body: MeetingCreateRequest):
+    """Create a meeting in the not-started state."""
+    result = create_meeting(
+        body.title, body.description, body.admin_only, get_jwt()["username"],
+    )
+    if AdminResultStatus.INVALID_MEETING_DATA in result.statuses:
+        abort(422, description="Title and description must not be blank.")
+    response = MeetingResponse.model_validate(result.meeting)
+    return jsonify(response.model_dump(mode="json")), 201
+
+
+@meetings_bp.patch(
+    "/<meeting_id>",
+    tags=[meeting_tag],
+    security=[{"Bearer": []}],
+    responses={
+        200: MeetingUpdateResponse,
+        **meeting_admin_responses,
+        404: {
+            "description": "Meeting not found.",
+            "content": {PROBLEM_MEDIA_TYPE: {"schema": ProblemDetails.model_json_schema()}},
+        },
+    },
+)
+@jwt_admin_required
+def api_update_meeting_times(path: MeetingPath, body: MeetingTimesUpdateRequest):
+    """Correct meeting times and return a new join code if the meeting is reopened."""
+    meeting = get_meeting(path.meeting_id)
+    if meeting is None:
+        abort(404, description="Meeting not found.")
+
+    changes = body.model_dump(exclude_unset=True)
+    event_start = changes.get("event_start", meeting.event_start)
+    event_end = changes.get("event_end", meeting.event_end)
+    if event_start is None and "event_start" not in changes and event_end is not None:
+        abort(422, description="An end time requires a start time.")
+    result = update_meeting_times(path.meeting_id, event_start, event_end)
+    if AdminResultStatus.INVALID_MEETING_DATA in result.statuses:
+        abort(422, description="Meeting times cannot be in the future or end before they start.")
+    response = MeetingUpdateResponse(
+        **MeetingResponse.model_validate(result.meeting).model_dump(),
+        meeting_code=result.meeting_code,
+    )
+    http_response = jsonify(response.model_dump(mode="json"))
+    http_response.headers["Cache-Control"] = "no-store"
+    return http_response, 200

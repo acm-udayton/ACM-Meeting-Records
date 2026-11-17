@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/9/2026
+Last Modified: 11/17/2026
 
 File Purpose: Request and response schemas for the versioned API.
 """
@@ -16,7 +16,9 @@ from zoneinfo import ZoneInfo
 # Third-party imports.
 from email_validator import validate_email
 from flask import current_app
-from pydantic import BaseModel, ConfigDict, Field, RootModel, ValidationInfo, field_validator
+from pydantic import (
+    BaseModel, ConfigDict, Field, RootModel, ValidationInfo, field_validator, model_validator,
+)
 
 DAYTON_TIMEZONE = ZoneInfo("America/New_York")
 
@@ -27,7 +29,7 @@ class MeetingPath(BaseModel):
 
 
 class MeetingResponse(BaseModel):
-    """Public meeting data, with timestamps expressed in Dayton local time."""
+    """Meeting data, with timestamps expressed in Dayton local time."""
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -58,6 +60,47 @@ class MeetingResponse(BaseModel):
 
 class MeetingListResponse(RootModel[list[MeetingResponse]]):
     """Response model for the public meeting list."""
+
+
+class MeetingCreateRequest(BaseModel):
+    """Create a meeting hosted by the authenticated administrator."""
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=128)
+    description: str = Field(min_length=1, max_length=250)
+    admin_only: bool = False
+
+
+class MeetingTimesUpdateRequest(BaseModel):
+    """Correct supplied timestamps; timestamps without an offset use Dayton local time."""
+    model_config = ConfigDict(extra="forbid")
+
+    event_start: datetime | None = Field(
+        default=None, description="Start time; null clears both timestamps.",
+    )
+    event_end: datetime | None = Field(
+        default=None, description="End time; null reopens a meeting that has a start time.",
+    )
+
+    @field_validator("event_start", "event_end")
+    @classmethod
+    def normalize_meeting_time(cls, value: datetime | None) -> datetime | None:
+        """Convert offset-aware input to the database's naive Dayton timestamps."""
+        if value is not None and value.tzinfo is not None:
+            return value.astimezone(DAYTON_TIMEZONE).replace(tzinfo=None)
+        return value
+
+    @model_validator(mode="after")
+    def require_time_update(self) -> "MeetingTimesUpdateRequest":
+        """Require at least one timestamp to avoid an unintended state transition."""
+        if not self.model_fields_set:
+            raise ValueError("Provide at least one meeting timestamp.")
+        return self
+
+
+class MeetingUpdateResponse(MeetingResponse):
+    """Updated meeting details, including a newly generated join code when applicable."""
+    meeting_code: str | None = None
 
 
 class PasswordRequest(BaseModel):

@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 11/2/2026
+Last Modified: 11/17/2026
 
 File Purpose: API service for the project.
 """
@@ -54,3 +54,8 @@ def get_public_meeting(meeting_id: int) -> Meetings | None:
     return Meetings.query.filter(
         Meetings.id == meeting_id, Meetings.admin_only.is_not(True)
     ).first()
+
+
+def get_meeting(meeting_id: int) -> Meetings | None:
+    """Return a meeting for an authorized administrator, regardless of visibility."""
+    return db.session.get(Meetings, meeting_id)

@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 8/1/2026
+Last Modified: 11/17/2026
 
 File Purpose: Admin service for the project.
 """
@@ -14,6 +14,7 @@ import datetime
 import os
 from dataclasses import dataclass
 from enum import Enum
+from zoneinfo import ZoneInfo
 
 # Third-party imports.
 from flask import current_app
@@ -141,10 +142,17 @@ def update_meeting_times(
     event_start: datetime.datetime | None,
     event_end: datetime.datetime | None,
 ) -> AdminOperationResult:
-    """Persist validated meeting times and update the meeting state and join code."""
+    """Validate meeting times and update the meeting state and join code."""
     meeting = db.session.get(Meetings, meeting_id)
     if meeting is None:
         return AdminOperationResult(statuses=(AdminResultStatus.MEETING_NOT_FOUND,))
+
+    now = datetime.datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None)
+    if event_start is not None and (
+        event_start > now
+        or (event_end is not None and (event_end > now or event_end < event_start))
+    ):
+        return AdminOperationResult(statuses=(AdminResultStatus.INVALID_MEETING_DATA,))
 
     previous_state = meeting.state
     meeting_code = None

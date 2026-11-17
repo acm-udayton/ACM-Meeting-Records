@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 11/1/2026
+Last Modified: 11/17/2026
 
 File Purpose: Application factory for the project.
 """
@@ -19,7 +19,8 @@ from importlib.metadata import version, PackageNotFoundError
 from dotenv import load_dotenv
 from flask import Flask, render_template, abort, redirect, url_for
 from flask_login import current_user
-from flask_jwt_extended import get_jwt, verify_jwt_in_request
+from flask_jwt_extended import get_jwt_identity, verify_jwt_in_request
+from flask_jwt_extended.exceptions import NoAuthorizationError
 from flask_openapi3 import OpenAPI, Info
 from flask_wtf import CSRFProtect
 from werkzeug.exceptions import HTTPException
@@ -57,10 +58,16 @@ def jwt_admin_required(f):
     """ Route decorator to restrict API access to admin users. """
     @wraps(f)
     def decorated_admin_jwt_required(*args, **kwargs):
-        verify_jwt_in_request()
-        claims = get_jwt()
-        if claims.get("role") != "admin":
-            return {"error": "Admin access required", "flashed_messages": {}}, 403
+        verify_jwt_in_request(locations=["headers"])
+        try:
+            user_id = int(get_jwt_identity())
+        except (TypeError, ValueError) as error:
+            raise NoAuthorizationError("Invalid account identity.") from error
+        user = db.session.get(Users, user_id)
+        if user is None or not user.activated:
+            raise NoAuthorizationError("Account is unavailable.")
+        if is_not_admin(user):
+            abort(403, description="Administrator access is required.")
         return f(*args, **kwargs)
     return decorated_admin_jwt_required
 
