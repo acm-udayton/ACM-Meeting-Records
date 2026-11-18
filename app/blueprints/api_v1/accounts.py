@@ -4,19 +4,17 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/9/2026
+Last Modified: 11/17/2026
 
 File Purpose: Account routes for the versioned API.
 """
 
 # Third-party imports.
 from flask import abort, jsonify, request
-from flask_jwt_extended import get_jwt_identity, jwt_required
-from flask_jwt_extended.exceptions import NoAuthorizationError
+from flask_jwt_extended import jwt_required
 from flask_openapi3 import Tag
 
 # Local application imports.
-from app.extensions import db
 from app.models import Users
 from app.services.auth_service import (
     AuthResultStatus,
@@ -27,6 +25,7 @@ from app.services.auth_service import (
     verify_recaptcha,
 )
 from . import create_api_blueprint
+from .auth import get_current_account
 from .errors import PROBLEM_MEDIA_TYPE, ProblemDetails
 from .schemas import (
     AccountProfileResponse,
@@ -75,18 +74,6 @@ def api_register_account(body: AccountRegistrationRequest):
     return jsonify(response.model_dump(mode="json")), 201
 
 
-def _current_account() -> Users:
-    """Resolve the verified JWT identity against the current account state."""
-    try:
-        user_id = int(get_jwt_identity())
-    except (TypeError, ValueError) as error:
-        raise NoAuthorizationError("Invalid account identity.") from error
-    user = db.session.get(Users, user_id)
-    if user is None or not user.activated:
-        raise NoAuthorizationError("Account is unavailable.")
-    return user
-
-
 def _profile_response(user: Users):
     """Serialize the shared account view data."""
     details = get_account_view_data(user.id)
@@ -110,7 +97,7 @@ def _profile_response(user: Users):
 @jwt_required(locations=["headers"])
 def api_get_account():
     """Return the authenticated account's profile and MFA status."""
-    return _profile_response(_current_account())
+    return _profile_response(get_current_account())
 
 
 @accounts_bp.patch(
@@ -122,7 +109,7 @@ def api_get_account():
 @jwt_required(locations=["headers"])
 def api_update_account(body: AccountUpdateRequest):
     """Update supplied semester fields, preserving any omitted fields."""
-    user = _current_account()
+    user = get_current_account()
     changes = {key: value or None for key, value in body.model_dump(exclude_unset=True).items()}
     result = update_account(
         user.id,
@@ -151,7 +138,7 @@ def api_update_account(body: AccountUpdateRequest):
 @jwt_required(locations=["headers"])
 def api_change_password(body: PasswordChangeRequest):
     """Change the authenticated account's password after verifying the current one."""
-    result = change_password(_current_account(), body.current_password, body.password)
+    result = change_password(get_current_account(), body.current_password, body.password)
     if AuthResultStatus.INVALID_PASSWORD in result.statuses:
         abort(403, description="Current password is incorrect.")
     return "", 204

@@ -16,7 +16,7 @@ from app.models import Attachments, Attendees, Meetings, Minutes
 
 def get_attendee_dicts(meeting_id: int) -> list[dict]:
     """Return attendee data for a meeting as dictionaries."""
-    attendees = Attendees.query.filter_by(meeting=meeting_id).all()
+    attendees = Attendees.query.filter_by(meeting=meeting_id).order_by(Attendees.id).all()
     return [attendee.to_dict() for attendee in attendees]
 
 
@@ -40,20 +40,20 @@ def get_attachment_dicts(meeting_id: int) -> list[dict]:
     return [attachment.to_dict() for attachment in attachments]
 
 
-def get_public_meetings() -> list[Meetings]:
-    """Return public meetings in descending ID order."""
-    return (
-        Meetings.query.filter(Meetings.admin_only.is_not(True))
-        .order_by(Meetings.id.desc())
-        .all()
-    )
+def get_visible_meetings(user_is_admin: bool = False) -> list[Meetings]:
+    """Return visible meetings in descending ID order."""
+    query = Meetings.query
+    if not user_is_admin:
+        query = query.filter(Meetings.admin_only.is_not(True))
+    return query.order_by(Meetings.id.desc()).all()
 
 
-def get_public_meeting(meeting_id: int) -> Meetings | None:
-    """Return a public meeting, if one exists with the given ID."""
-    return Meetings.query.filter(
-        Meetings.id == meeting_id, Meetings.admin_only.is_not(True)
-    ).first()
+def get_visible_meeting(meeting_id: int, user_is_admin: bool = False) -> Meetings | None:
+    """Return a visible meeting, treating hidden meetings as missing."""
+    query = Meetings.query.filter(Meetings.id == meeting_id)
+    if not user_is_admin:
+        query = query.filter(Meetings.admin_only.is_not(True))
+    return query.first()
 
 
 def get_meeting(meeting_id: int) -> Meetings | None:

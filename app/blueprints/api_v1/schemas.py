@@ -103,6 +103,40 @@ class MeetingUpdateResponse(MeetingResponse):
     meeting_code: str | None = None
 
 
+class AttendeePath(MeetingPath):
+    """Identify an attendance record within its meeting."""
+    attendee_id: int
+
+
+class AttendeeResponse(BaseModel):
+    """Attendance record returned by the API."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    username: str
+    meeting_id: int = Field(validation_alias="meeting")
+
+
+class AttendeeListResponse(RootModel[list[AttendeeResponse]]):
+    """Attendees for a visible meeting."""
+
+
+class MeetingCheckInRequest(BaseModel):
+    """Check in the authenticated account using a meeting's join code."""
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(
+        min_length=1, max_length=64, repr=False, json_schema_extra={"writeOnly": True},
+    )
+
+
+class AttendeeCreateRequest(BaseModel):
+    """An existing account to add to a meeting's attendance."""
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=1, max_length=250)
+
+
 class PasswordRequest(BaseModel):
     """A new password and its matching confirmation."""
     model_config = ConfigDict(extra="forbid")

@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz), Thomas Crossman (github.com/crossmant1)
-Last Modified: 8/2/2026
+Last Modified: 11/17/2026
 
 File Purpose: Main service for the project.
 """
@@ -65,6 +65,7 @@ class MainOperationResult:
     changes_made: bool = False
     meeting: Meetings | None = None
     question_text: str | None = None
+    attendee: Attendees | None = None
 
 
 @dataclass(slots=True)
@@ -239,6 +240,7 @@ def check_in_to_meeting(
         statuses=(MainResultStatus.SUCCESS,),
         changes_made=True,
         meeting=meeting,
+        attendee=attendance,
     )
 
 

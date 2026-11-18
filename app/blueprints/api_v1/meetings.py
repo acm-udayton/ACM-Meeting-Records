@@ -11,7 +11,7 @@ File Purpose: Meeting routes for the versioned API.
 
 # Third-party imports.
 from flask import abort, jsonify
-from flask_jwt_extended import get_jwt
+from flask_jwt_extended import get_jwt, jwt_required
 from flask_openapi3 import Tag
 
 # Local application imports.
@@ -26,8 +26,9 @@ from app.services.admin_service import (
     start_meeting,
     update_meeting_times,
 )
-from app.services.api_service import get_meeting, get_public_meeting, get_public_meetings
+from app.services.api_service import get_meeting, get_visible_meeting, get_visible_meetings
 from . import create_api_blueprint
+from .auth import is_current_account_admin
 from .errors import PROBLEM_MEDIA_TYPE, ProblemDetails
 from .schemas import (
     MeetingCreateRequest,
@@ -85,32 +86,41 @@ def _meeting_update_response(result: AdminOperationResult):
     return http_response, 200
 
 
-@meetings_bp.get("", tags=[meeting_tag], responses={200: MeetingListResponse})
+@meetings_bp.get(
+    "",
+    tags=[meeting_tag],
+    security=[{}, {"Bearer": []}],
+    responses={200: MeetingListResponse, 401: meeting_admin_responses[401]},
+)
+@jwt_required(optional=True, locations=["headers"])
 def api_meetings():
-    """Get the public meeting list."""
-    meetings = get_public_meetings()
+    """Get public meetings, including private meetings for authenticated administrators."""
+    meetings = get_visible_meetings(is_current_account_admin())
     response = MeetingListResponse.model_validate(meetings)
-    return jsonify(response.model_dump(mode="json")), 200
+    return jsonify(response.model_dump(mode="json")), 200, {"Cache-Control": "no-store"}
 
 
 @meetings_bp.get(
     "/<meeting_id>",
     tags=[meeting_tag],
+    security=[{}, {"Bearer": []}],
     responses={
         200: MeetingResponse,
+        401: meeting_admin_responses[401],
         404: {
             "description": "Meeting not found.",
             "content": {PROBLEM_MEDIA_TYPE: {"schema": ProblemDetails.model_json_schema()}},
         },
     },
 )
+@jwt_required(optional=True, locations=["headers"])
 def api_meeting(path: MeetingPath):
-    """Get a public meeting by ID."""
-    meeting = get_public_meeting(path.meeting_id)
+    """Get a visible meeting by ID; private meetings require an administrator token."""
+    meeting = get_visible_meeting(path.meeting_id, is_current_account_admin())
     if meeting is None:
         abort(404, description="Meeting not found.")
     response = MeetingResponse.model_validate(meeting)
-    return jsonify(response.model_dump(mode="json")), 200
+    return jsonify(response.model_dump(mode="json")), 200, {"Cache-Control": "no-store"}
 
 
 @meetings_bp.post(
