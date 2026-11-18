@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 8/1/2026
+Last Modified: 11/18/2026
 
 File Purpose: Administrator routes for the project.
 """
@@ -343,22 +343,18 @@ def event_add_attachment(meeting_id):
             }
         ), 201
 
-    if result.statuses == (AdminResultStatus.INVALID_FILE_TYPE,):
-        return jsonify(
-            {
-                "success": False,
-                "meeting_id": meeting_id,
-                "message": "File type not allowed.",
-            }
-        ), 400
-
-    return jsonify(
-        {
-            "success": False,
-            "meeting_id": meeting_id,
-            "message": "Specified meeting does not exist.",
-        }
-    ), 400
+    errors = {
+        AdminResultStatus.NO_FILE_SELECTED: "No selected file.",
+        AdminResultStatus.INVALID_FILE_TYPE: "File type not allowed.",
+        AdminResultStatus.INVALID_FILENAME: "File name is too long.",
+        AdminResultStatus.ATTACHMENT_EXISTS: "An attachment with that name already exists.",
+        AdminResultStatus.MEETING_NOT_FOUND: "Specified meeting does not exist.",
+    }
+    return jsonify({
+        "success": False,
+        "meeting_id": meeting_id,
+        "message": errors[result.statuses[0]],
+    }), 400
 
 
 @admin_bp.route("/remove-attachment/<int:meeting_id>/<int:attachment_id>/", methods=["POST"])

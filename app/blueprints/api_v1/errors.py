@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/9/2026
+Last Modified: 11/18/2026
 
 File Purpose: Problem Details responses for the versioned API.
 """
@@ -26,6 +26,14 @@ class ProblemDetails(BaseModel):
     status: int = Field(ge=400, le=599)
     detail: str
     errors: dict[str, list[str]] | None = None
+
+
+def problem_response(description: str) -> dict:
+    """Describe a Problem Details response in the OpenAPI specification."""
+    return {
+        "description": description,
+        "content": {PROBLEM_MEDIA_TYPE: {"schema": ProblemDetails.model_json_schema()}},
+    }
 
 
 def is_api_v1_request() -> bool:

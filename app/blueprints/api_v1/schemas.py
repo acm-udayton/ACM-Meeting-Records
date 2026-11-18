@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/17/2026
+Last Modified: 11/18/2026
 
 File Purpose: Request and response schemas for the versioned API.
 """
@@ -16,9 +16,11 @@ from zoneinfo import ZoneInfo
 # Third-party imports.
 from email_validator import validate_email
 from flask import current_app
+from flask_openapi3 import FileStorage
 from pydantic import (
     BaseModel, ConfigDict, Field, RootModel, ValidationInfo, field_validator, model_validator,
 )
+from werkzeug.datastructures import FileStorage as WerkzeugFileStorage
 
 DAYTON_TIMEZONE = ZoneInfo("America/New_York")
 
@@ -135,6 +137,65 @@ class AttendeeCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     username: str = Field(min_length=1, max_length=250)
+
+
+class MinutesPath(MeetingPath):
+    """Identify a minutes entry within its meeting."""
+    minutes_id: int
+
+
+class MinutesRequest(BaseModel):
+    """Text recorded in a meeting's minutes."""
+    model_config = ConfigDict(extra="forbid")
+
+    notes: str
+
+
+class MinutesResponse(BaseModel):
+    """A minutes entry with its meeting and recorded editors."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    meeting_id: int = Field(validation_alias="meeting")
+    notes: str
+    username_by: str
+
+
+class MinutesListResponse(RootModel[list[MinutesResponse]]):
+    """Minutes entries for a visible meeting."""
+
+
+class AttachmentPath(MeetingPath):
+    """Identify an attachment within its meeting."""
+    attachment_id: int
+
+
+class AttachmentUploadRequest(BaseModel):
+    """Upload one file as multipart form data."""
+    model_config = ConfigDict(extra="forbid")
+
+    file: FileStorage
+
+    @field_validator("file")
+    @classmethod
+    def require_uploaded_file(cls, value):
+        """The multipart file field must contain an uploaded file."""
+        if not isinstance(value, WerkzeugFileStorage):
+            raise ValueError("An uploaded file is required.")
+        return value
+
+
+class AttachmentResponse(BaseModel):
+    """Downloadable attachment metadata."""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    meeting_id: int = Field(validation_alias="meeting")
+    filename: str
+
+
+class AttachmentListResponse(RootModel[list[AttachmentResponse]]):
+    """Attachment metadata for a visible meeting."""
 
 
 class PasswordRequest(BaseModel):

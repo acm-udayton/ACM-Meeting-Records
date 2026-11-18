@@ -4,10 +4,12 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 11/17/2026
+Last Modified: 11/18/2026
 
 File Purpose: API service for the project.
 """
+
+from pathlib import Path
 
 # Local application imports.
 from app.extensions import db
@@ -38,6 +40,20 @@ def get_attachment_dicts(meeting_id: int) -> list[dict]:
     """Return attachment data for a meeting as dictionaries."""
     attachments = Attachments.query.filter_by(meeting=meeting_id).all()
     return [attachment.to_dict() for attachment in attachments]
+
+
+def get_attachment(meeting_id: int, attachment_id: int) -> Attachments | None:
+    """Return an attachment belonging to the given meeting."""
+    return Attachments.query.filter_by(meeting=meeting_id, id=attachment_id).first()
+
+
+def attachment_file(attachment: Attachments, upload_folder: str) -> Path | None:
+    """Resolve a stored attachment to a regular file in the configured upload directory."""
+    filepath = Path(attachment.filepath)
+    root = Path(upload_folder).resolve()
+    if filepath.parent.resolve() != root or filepath.is_symlink() or not filepath.is_file():
+        return None
+    return root / filepath.name
 
 
 def get_visible_meetings(user_is_admin: bool = False) -> list[Meetings]:

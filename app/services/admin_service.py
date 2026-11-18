@@ -4,24 +4,26 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 11/17/2026
+Last Modified: 11/18/2026
 
 File Purpose: Admin service for the project.
 """
 
 # Standard library imports.
 import datetime
-import os
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 # Third-party imports.
 from flask import current_app
+from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.utils import secure_filename
 
 # Local application imports.
 from app.extensions import db
+from app.services.api_service import attachment_file
 from app.models import Attachments, Attendees, Meetings, Minutes, Users
 from app.utils import generate_meeting_code, is_admin, is_not_admin, sha_hash
 
@@ -39,6 +41,8 @@ class AdminResultStatus(str, Enum):
     MINUTES_ENTRY_NOT_FOUND = "minutes_entry_not_found"
     NO_FILE_SELECTED = "no_file_selected"
     INVALID_FILE_TYPE = "invalid_file_type"
+    INVALID_FILENAME = "invalid_filename"
+    ATTACHMENT_EXISTS = "attachment_exists"
     ATTACHMENT_NOT_FOUND = "attachment_not_found"
     ALREADY_ADMIN = "already_admin"
     ALREADY_USER = "already_user"
@@ -297,7 +301,7 @@ def save_minutes(
         if minutes_entry is None:
             return AdminOperationResult(statuses=(AdminResultStatus.MINUTES_ENTRY_NOT_FOUND,))
 
-        if username not in minutes_entry.username_by:
+        if username not in minutes_entry.username_by.split(", "):
             minutes_entry.username_by += f", {username}"
         minutes_entry.notes = meeting_minutes
         db.session.commit()
@@ -315,25 +319,44 @@ def add_attachment(meeting_id: int, uploaded_file, upload_folder: str) -> AdminO
     if meeting is None:
         return AdminOperationResult(statuses=(AdminResultStatus.MEETING_NOT_FOUND,))
 
-    if uploaded_file is None or uploaded_file.filename == "":
+    if uploaded_file is None or not uploaded_file.filename:
         return AdminOperationResult(statuses=(AdminResultStatus.NO_FILE_SELECTED,))
 
-    original_filename = uploaded_file.filename.replace(" ", "_")
-    extension = original_filename.lower().split(".")[-1] if "." in original_filename else ""
-    if extension not in {"pptx", "pdf", "docx", "txt", "png", "jpg", "jpeg", "gif"}:
+    filename = secure_filename(uploaded_file.filename)
+    extensions = {".pptx", ".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg", ".gif"}
+    if Path(filename).suffix.lower() not in extensions:
         return AdminOperationResult(statuses=(AdminResultStatus.INVALID_FILE_TYPE,))
 
-    filename = secure_filename(f"meeting-{meeting_id}-{original_filename}")
-    attachment = Attachments(
-        meeting=meeting_id,
-        filename=original_filename,
-        filepath=os.path.join(upload_folder, filename),
-    )
-    db.session.add(attachment)
-    db.session.commit()
+    filepath = Path(upload_folder) / f"meeting-{meeting_id}-{filename}"
+    if len(str(filepath)) > Attachments.filepath.type.length:
+        return AdminOperationResult(statuses=(AdminResultStatus.INVALID_FILENAME,))
+    if Attachments.query.filter_by(meeting=meeting_id, filename=filename).first() is not None:
+        return AdminOperationResult(statuses=(AdminResultStatus.ATTACHMENT_EXISTS,))
 
-    uploaded_file.save(os.path.join(upload_folder, filename))
+    filepath.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        destination = filepath.open("xb")
+    except FileExistsError:
+        return AdminOperationResult(statuses=(AdminResultStatus.ATTACHMENT_EXISTS,))
+
+    attachment = Attachments(meeting=meeting_id, filename=filename, filepath=str(filepath))
+    try:
+        with destination:
+            uploaded_file.save(destination)
+        db.session.add(attachment)
+        db.session.commit()
+    except (OSError, SQLAlchemyError):
+        db.session.rollback()
+        filepath.unlink(missing_ok=True)
+        raise
     return AdminOperationResult(statuses=(AdminResultStatus.SUCCESS,), attachment=attachment)
+
+
+def _remove_unreferenced_file(attachment: Attachments):
+    """After commit, remove a file unless another legacy attachment still references it."""
+    filepath = attachment_file(attachment, current_app.config["UPLOAD_FOLDER"])
+    if filepath is not None and not Attachments.query.filter_by(filepath=attachment.filepath).first():
+        filepath.unlink(missing_ok=True)
 
 
 def remove_attachment(meeting_id: int, attachment_id: int) -> AdminOperationResult:
@@ -346,12 +369,9 @@ def remove_attachment(meeting_id: int, attachment_id: int) -> AdminOperationResu
     if attachment is None:
         return AdminOperationResult(statuses=(AdminResultStatus.ATTACHMENT_NOT_FOUND,))
 
-    if attachment.filepath:
-        if os.path.exists(attachment.filepath):
-            os.remove(attachment.filepath)
-
     db.session.delete(attachment)
     db.session.commit()
+    _remove_unreferenced_file(attachment)
     return AdminOperationResult(statuses=(AdminResultStatus.SUCCESS,), attachment=attachment)
 
 
@@ -363,12 +383,13 @@ def delete_meeting(meeting_id: int) -> AdminOperationResult:
 
     Attendees.query.filter_by(meeting=meeting_id).delete()
     Minutes.query.filter_by(meeting=meeting_id).delete()
-    for attachment in Attachments.query.filter_by(meeting=meeting_id).all():
-        if attachment.filepath and os.path.exists(attachment.filepath):
-            os.remove(attachment.filepath)
-    Attachments.query.filter_by(meeting=meeting_id).delete()
+    attachments = Attachments.query.filter_by(meeting=meeting_id).all()
+    for attachment in attachments:
+        db.session.delete(attachment)
     db.session.delete(meeting)
     db.session.commit()
+    for attachment in attachments:
+        _remove_unreferenced_file(attachment)
     return AdminOperationResult(statuses=(AdminResultStatus.SUCCESS,), meeting=meeting)
 
 
