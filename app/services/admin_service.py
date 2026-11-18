@@ -190,7 +190,7 @@ def start_meeting(meeting_id: int, username: str) -> AdminOperationResult:
     meeting_code = generate_meeting_code()
     meeting.code_hash = sha_hash(meeting_code)
     meeting.state = "active"
-    meeting.event_start = datetime.datetime.now()
+    meeting.event_start = datetime.datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None)
 
     attendance = Attendees(username=username, meeting=meeting_id)
     db.session.add(attendance)
@@ -237,7 +237,7 @@ def end_meeting(meeting_id: int) -> AdminOperationResult:
             meeting=meeting,
         )
 
-    event_end_time = datetime.datetime.now()
+    event_end_time = datetime.datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None)
     if meeting.event_start is not None and event_end_time < meeting.event_start:
         return AdminOperationResult(statuses=(AdminResultStatus.MEETING_STARTED_FUTURE,))
 
