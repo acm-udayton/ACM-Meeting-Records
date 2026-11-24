@@ -4,17 +4,21 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 7/27/2026
+Last Modified: 11/23/2026
 
 File Purpose: MFA service for the project.
 """
 
 import base64
 from dataclasses import dataclass
+from datetime import timedelta
 from enum import Enum
 from io import BytesIO
 
 from flask import current_app
+from flask_jwt_extended import create_access_token, decode_token
+from flask_jwt_extended.exceptions import JWTExtendedException
+from jwt.exceptions import PyJWTError
 
 import pyotp
 import qrcode
@@ -30,6 +34,8 @@ class MfaResultStatus(str, Enum):
     SUCCESS = "success"
     USER_NOT_FOUND = "user_not_found"
     INVALID_TOTP = "invalid_totp"
+    INVALID_SETUP_TOKEN = "invalid_setup_token"
+    RECOVERY_CODES_REQUIRED = "recovery_codes_required"
     INVALID_RECOVERY_CODE = "invalid_recovery_code"
     MFA_NOT_ENABLED = "mfa_not_enabled"
     TOTP_ALREADY_ENABLED = "totp_already_enabled"
@@ -123,6 +129,13 @@ def verify_mfa_recovery_code(user: Users | None, code: str) -> MfaLoginResult:
 # Setup & Management Actions
 # ==========================================
 
+def _provisioning_uri(user: Users, secret: str) -> str:
+    """Build the URI used to enroll an authenticator for this account."""
+    return pyotp.TOTP(secret).provisioning_uri(
+        name=user.username, issuer_name=current_app.config.get("TOTP_ISSUER_NAME")
+    )
+
+
 def prepare_totp_setup(user: Users, secret: str) -> tuple[MfaOperationResult, str | None, str | None]:
     """Build a setup URI and QR image for a pending secret without persisting it."""
     if user.totp_active:
@@ -134,9 +147,7 @@ def prepare_totp_setup(user: Users, secret: str) -> tuple[MfaOperationResult, st
             None,
         )
 
-    uri = pyotp.TOTP(secret).provisioning_uri(
-        name=user.username, issuer_name=current_app.config.get("TOTP_ISSUER_NAME")
-    )
+    uri = _provisioning_uri(user, secret)
     qr_code_b64 = generate_qr_code(uri)
 
     return (
@@ -146,25 +157,63 @@ def prepare_totp_setup(user: Users, secret: str) -> tuple[MfaOperationResult, st
     )
 
 
-def verify_and_enable_totp(user: Users, token: str, secret: str | None) -> MfaOperationResult:
-    """Verify the pending secret and stage activation for the caller to commit."""
+def begin_api_totp_setup(user: Users) -> tuple[MfaOperationResult, str | None, str | None]:
+    """Start cookie-free API enrollment with a signed token valid for five minutes."""
+    if user.totp_active:
+        return MfaOperationResult((MfaResultStatus.TOTP_ALREADY_ENABLED,), user), None, None
+
+    secret = pyotp.random_base32()
+    token = create_access_token(
+        identity=str(user.id), expires_delta=timedelta(minutes=5),
+        additional_claims={"type": "totp_setup", "secret": secret},
+    )
+    uri = _provisioning_uri(user, secret)
+    return MfaOperationResult((MfaResultStatus.SUCCESS,), user), token, uri
+
+
+def confirm_api_totp_setup(
+    user: Users, setup_token: str, code: str
+) -> tuple[MfaOperationResult, list[str]]:
+    """Confirm a signed enrollment for this account using its authenticator code."""
+    if user.totp_active:
+        return MfaOperationResult((MfaResultStatus.TOTP_ALREADY_ENABLED,), user), []
+
+    try:
+        claims = decode_token(setup_token)
+    except (PyJWTError, JWTExtendedException):
+        claims = {}
+    identity = claims.get(current_app.config["JWT_IDENTITY_CLAIM"])
+    if claims.get("type") != "totp_setup" or identity != str(user.id):
+        return MfaOperationResult((MfaResultStatus.INVALID_SETUP_TOKEN,), user), []
+
+    return verify_and_enable_totp(user, code, claims["secret"])
+
+
+def verify_and_enable_totp(
+    user: Users, token: str, secret: str | None
+) -> tuple[MfaOperationResult, list[str]]:
+    """Activate TOTP and commit it with any newly issued recovery codes."""
+    if user.totp_active:
+        return MfaOperationResult((MfaResultStatus.TOTP_ALREADY_ENABLED,), user), []
     if not secret:
         return MfaOperationResult(
             statuses=(MfaResultStatus.MFA_NOT_ENABLED,), user=user
-        )
+        ), []
 
     totp = pyotp.TOTP(secret)
     if not totp.verify(token):
         return MfaOperationResult(
             statuses=(MfaResultStatus.INVALID_TOTP,), user=user
-        )
+        ), []
 
     user.totp_secret = secret
     user.mfa_active = True
     user.totp_active = True
-    # The route commits activation together with any initial recovery codes.
-
-    return MfaOperationResult(statuses=(MfaResultStatus.SUCCESS,), user=user)
+    codes = []
+    if not user_has_recovery_codes(user):
+        _, codes = reset_recovery_codes_for_user(user, commit=False)
+    db.session.commit()
+    return MfaOperationResult(statuses=(MfaResultStatus.SUCCESS,), user=user), codes
 
 
 def reset_recovery_codes_for_user(
@@ -193,8 +242,12 @@ def reset_recovery_codes_for_user(
     )
 
 
-def disable_totp_for_user(user: Users) -> MfaOperationResult:
-    """Disable TOTP MFA and clear its secret."""
+def disable_totp_for_user(user: Users, *, require_recovery: bool = False) -> MfaOperationResult:
+    """Clear TOTP, optionally requiring a remaining recovery code for login."""
+    if (require_recovery and user.mfa_active and user.totp_active
+            and not user_has_recovery_codes(user)):
+        return MfaOperationResult((MfaResultStatus.RECOVERY_CODES_REQUIRED,), user)
+
     user.totp_active = False
     user.totp_secret = None
     db.session.commit()

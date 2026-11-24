@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/18/2026
+Last Modified: 11/23/2026
 
 File Purpose: Request and response schemas for the versioned API.
 """
@@ -280,3 +280,25 @@ class PasswordChangeRequest(PasswordRequest):
         min_length=1, repr=False,
         json_schema_extra={"format": "password", "writeOnly": True},
     )
+
+
+class TotpSetupResponse(BaseModel):
+    """Authenticator provisioning details for a pending enrollment."""
+    setup_token: str = Field(
+        repr=False,
+        description="Valid for five minutes, even if setup restarts or MFA is disabled.",
+    )
+    provisioning_uri: str = Field(repr=False, description="otpauth URI for the authenticator app.")
+
+
+class TotpConfirmationRequest(BaseModel):
+    """Confirm pending enrollment with the code shown by the authenticator."""
+    model_config = ConfigDict(extra="forbid")
+
+    setup_token: str = Field(min_length=1, repr=False, json_schema_extra={"writeOnly": True})
+    code: str = Field(pattern=r"^[0-9]{6}$", repr=False, json_schema_extra={"writeOnly": True})
+
+
+class RecoveryCodesResponse(BaseModel):
+    """New recovery codes shown once. An empty list means existing codes were kept."""
+    recovery_codes: list[str] = Field(repr=False)
