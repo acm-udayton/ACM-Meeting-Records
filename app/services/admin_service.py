@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 11/18/2026
+Last Modified: 11/28/2026
 
 File Purpose: Admin service for the project.
 """
@@ -24,6 +24,7 @@ from werkzeug.utils import secure_filename
 # Local application imports.
 from app.extensions import db
 from app.services.api_service import attachment_file
+from app.services.mfa_service import disable_mfa_for_user
 from app.models import Attachments, Attendees, Meetings, Minutes, Users
 from app.utils import generate_meeting_code, is_admin, is_not_admin, sha_hash
 
@@ -93,7 +94,7 @@ def get_last_attended_date(username: str) -> datetime.datetime | None:
         db.session.query(Meetings.event_start)
         .join(Attendees, Meetings.id == Attendees.meeting)
         .filter(Attendees.username == username)
-        .filter(Meetings.event_start is not None)
+        .filter(Meetings.event_start.is_not(None))
         .order_by(Meetings.event_start.desc())
         .first()
     )
@@ -405,8 +406,8 @@ def get_users_list_data(since_date: datetime.datetime | None) -> UsersListViewDa
         meetings_query = meetings_query.filter(Meetings.event_start >= since_date)
 
     most_recent_public_meeting = (
-        Meetings.query.filter(Meetings.admin_only != True)
-        .filter(Meetings.event_start is not None)
+        Meetings.query.filter(Meetings.admin_only.is_not(True))
+        .filter(Meetings.event_start.is_not(None))
         .order_by(Meetings.event_start.desc())
         .first()
     )
@@ -462,18 +463,16 @@ def demote_user(user_id: int, current_user_id: int) -> AdminOperationResult:
 
 
 def disable_user_mfa(user_id: int) -> AdminOperationResult:
-    """Disable two-factor authentication for a user."""
-    user = db.session.get(Users, user_id)
+    """Disable MFA and clear recovery codes, including those left by an earlier reset."""
+    user = db.session.get(Users, user_id, with_for_update=True, populate_existing=True)
     if user is None:
         return AdminOperationResult(statuses=(AdminResultStatus.USER_NOT_FOUND,))
-    if not user.mfa_active:
-        return AdminOperationResult(statuses=(AdminResultStatus.MFA_ALREADY_DISABLED,), user=user)
 
-    user.mfa_active = False
-    user.totp_active = False
-    user.totp_secret = None
-    db.session.commit()
-    return AdminOperationResult(statuses=(AdminResultStatus.SUCCESS,), user=user)
+    status = (
+        AdminResultStatus.SUCCESS if user.mfa_active else AdminResultStatus.MFA_ALREADY_DISABLED
+    )
+    disable_mfa_for_user(user)
+    return AdminOperationResult(statuses=(status,), user=user)
 
 
 def disable_user_account(user_id: int) -> AdminOperationResult:

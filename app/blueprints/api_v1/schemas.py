@@ -4,13 +4,14 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/23/2026
+Last Modified: 11/28/2026
 
 File Purpose: Request and response schemas for the versioned API.
 """
 
 # Standard library imports.
-from datetime import datetime
+from datetime import date, datetime
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 # Third-party imports.
@@ -18,11 +19,22 @@ from email_validator import validate_email
 from flask import current_app
 from flask_openapi3 import FileStorage
 from pydantic import (
-    BaseModel, ConfigDict, Field, RootModel, ValidationInfo, field_validator, model_validator,
+    AfterValidator, BaseModel, ConfigDict, Field, RootModel, ValidationInfo, field_validator,
+    model_validator,
 )
 from werkzeug.datastructures import FileStorage as WerkzeugFileStorage
 
 DAYTON_TIMEZONE = ZoneInfo("America/New_York")
+
+
+def dayton_time(value: datetime) -> datetime:
+    """Interpret stored naive timestamps as Dayton time, including DST."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=DAYTON_TIMEZONE)
+    return value.astimezone(DAYTON_TIMEZONE)
+
+
+DaytonDateTime = Annotated[datetime, AfterValidator(dayton_time)]
 
 
 class MeetingPath(BaseModel):
@@ -39,19 +51,9 @@ class MeetingResponse(BaseModel):
     title: str
     description: str
     host: str
-    event_start: datetime | None
-    event_end: datetime | None
+    event_start: DaytonDateTime | None
+    event_end: DaytonDateTime | None
     admin_only: bool
-
-    @field_validator("event_start", "event_end")
-    @classmethod
-    def localize_meeting_time(cls, value: datetime | None) -> datetime | None:
-        """Interpret stored naive timestamps as Dayton time, including DST."""
-        if value is None:
-            return None
-        if value.tzinfo is None:
-            return value.replace(tzinfo=DAYTON_TIMEZONE)
-        return value.astimezone(DAYTON_TIMEZONE)
 
     @field_validator("admin_only", mode="before")
     @classmethod
@@ -248,7 +250,7 @@ class AccountRegistrationRequest(PasswordRequest):
 
 
 class AccountResponse(BaseModel):
-    """Public account details returned after registration."""
+    """Account identity, role, and activation status."""
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -302,3 +304,65 @@ class TotpConfirmationRequest(BaseModel):
 class RecoveryCodesResponse(BaseModel):
     """New recovery codes shown once. An empty list means existing codes were kept."""
     recovery_codes: list[str] = Field(repr=False)
+
+
+class UserPath(BaseModel):
+    """Identify the account being managed by an administrator."""
+    user_id: int
+
+
+class UserListQuery(BaseModel):
+    """Optional date filter for the dashboard meeting count."""
+    since: date | None = Field(
+        default=None,
+        description="Limit total_meetings to starts on or after this Dayton date (YYYY-MM-DD).",
+    )
+
+    @field_validator("since", mode="before")
+    @classmethod
+    def parse_since(cls, value):
+        """Accept a calendar date in the same format as the dashboard filter."""
+        if isinstance(value, str):
+            return datetime.strptime(value, "%Y-%m-%d").date()
+        return value
+
+
+class AdminUserResponse(AccountResponse):
+    """Account and attendance information shown in the user dashboard."""
+    start_semester: str | None = Field(validation_alias="joined")
+    grad_semester: str | None = Field(validation_alias="graduated")
+    mfa_active: bool
+    meetings_attended: int
+    last_checkin: DaytonDateTime | None
+
+    @field_validator("mfa_active", mode="before")
+    @classmethod
+    def normalize_mfa_active(cls, value):
+        """Older accounts may have a NULL flag when MFA is disabled."""
+        return False if value is None else value
+
+
+class UserListResponse(BaseModel):
+    """Admin dashboard users and summary statistics."""
+    model_config = ConfigDict(from_attributes=True)
+
+    users: list[AdminUserResponse]
+    total_meetings: int
+    most_recent_meeting_date: DaytonDateTime | None = Field(
+        description="Start time of the most recent public meeting.",
+    )
+    active_user_count: int
+
+
+class UserRoleRequest(BaseModel):
+    """Set the target account's role."""
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["admin", "user"]
+
+
+class UserActivationRequest(BaseModel):
+    """Set whether the target account can sign in."""
+    model_config = ConfigDict(extra="forbid")
+
+    activated: bool = Field(strict=True)

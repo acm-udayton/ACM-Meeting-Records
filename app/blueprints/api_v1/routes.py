@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/23/2026
+Last Modified: 11/28/2026
 
 File Purpose: Register feature blueprints for the versioned API.
 """
@@ -22,6 +22,7 @@ from .errors import API_V1_PREFIX, authentication_error_response
 from .meetings import meetings_bp
 from .mfa import mfa_bp
 from .minutes import minutes_bp
+from .users import users_bp
 
 api_v1_bp = create_api_blueprint("api_v1", __name__, url_prefix=API_V1_PREFIX)
 api_v1_bp.register_api(meetings_bp)
@@ -30,6 +31,7 @@ api_v1_bp.register_api(mfa_bp)
 api_v1_bp.register_api(attendance_bp)
 api_v1_bp.register_api(minutes_bp)
 api_v1_bp.register_api(attachments_bp)
+api_v1_bp.register_api(users_bp)
 
 api_v1_bp.register_error_handler(JWTExtendedException, authentication_error_response)
 api_v1_bp.register_error_handler(PyJWTError, authentication_error_response)
