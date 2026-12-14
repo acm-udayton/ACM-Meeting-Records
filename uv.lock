@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 
 [[package]]
@@ -12,7 +12,7 @@ dependencies = [
     { name = "flask-jwt-extended" },
     { name = "flask-login" },
     { name = "flask-migrate" },
-    { name = "flask-openapi3", extra = ["swagger"] },
+    { name = "flask-openapi3", extra = ["scalar", "swagger"] },
     { name = "flask-sqlalchemy" },
     { name = "flask-wtf" },
     { name = "gunicorn" },
@@ -36,7 +36,7 @@ requires-dist = [
     { name = "flask-jwt-extended", specifier = ">=4.7.4" },
     { name = "flask-login", specifier = ">=0.6.3" },
     { name = "flask-migrate", specifier = ">=4.1.0" },
-    { name = "flask-openapi3", extras = ["swagger"], specifier = ">=4.3.2" },
+    { name = "flask-openapi3", extras = ["swagger", "scalar"], specifier = ">=4.3.2" },
     { name = "flask-sqlalchemy", specifier = ">=3.1.1" },
     { name = "flask-wtf", specifier = ">=1.3.0" },
     { name = "gunicorn", specifier = ">=26.0.0" },
@@ -304,8 +304,23 @@ wheels = [
 ]
 
 [package.optional-dependencies]
+scalar = [
+    { name = "flask-openapi3-scalar" },
+]
 swagger = [
     { name = "flask-openapi3-swagger" },
+]
+
+[[package]]
+name = "flask-openapi3-scalar"
+version = "1.44.15"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "flask-openapi3" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/62/f8/565b205a5bf992cd25d1c09e15104b7f353de5cb9b190468d7e0610da3ba/flask_openapi3_scalar-1.44.15.tar.gz", hash = "sha256:c570f4e7d79dc1db66bb03bf008df64a1bb58d6bf736587074d11a531c10341c", size = 940797, upload-time = "2026-02-07T02:47:39.476Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fc/ff/feafe539cbf908be6ef04c77df9d3a33bbd1655a0221e848f45a30cd05a9/flask_openapi3_scalar-1.44.15-py3-none-any.whl", hash = "sha256:042d42818985ae664d01d86eca125189d81e80e5f22f52ec8e743f73c265f9f4", size = 943979, upload-time = "2026-02-07T02:47:38.095Z" },
 ]
 
 [[package]]

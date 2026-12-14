@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 7/27/2026
+Last Modified: 12/14/2026
 
 File Purpose: MFA routes for the project.
 """
@@ -27,11 +27,11 @@ from app.extensions import db
 from app.forms import RecoveryCodeVerifyForm, TotpSetupForm, TotpVerifyForm
 from app.models import Users
 from app.services.mfa_service import (
+    MfaResultStatus,
     disable_mfa_for_user,
     disable_totp_for_user,
     prepare_totp_setup,
     reset_recovery_codes_for_user,
-    user_has_recovery_codes,
     verify_and_enable_totp,
     verify_mfa_recovery_code,
     verify_mfa_totp_code,
@@ -168,15 +168,16 @@ def verify_totp_setup():
             flash("TOTP MFA setup session expired. Start over.", "danger")
             return redirect(url_for("auth.my_account"))
 
-        result = verify_and_enable_totp(current_user, form.token.data, secret)
+        user = db.session.get(Users, current_user.id, with_for_update=True, populate_existing=True)
+        result, raw_codes = verify_and_enable_totp(user, form.token.data, secret)
+        if MfaResultStatus.TOTP_ALREADY_ENABLED in result.statuses:
+            session.pop("mfa_setup_secret", None)
+            flash("MFA with TOTP is already enabled. Disable it first please!", "info")
+            return redirect(url_for("auth.my_account"))
         if result.is_success:
             session.pop("mfa_setup_secret", None)
             flash("TOTP MFA successfully enabled!", "success")
-            raw_codes = None
-            if not user_has_recovery_codes(current_user):
-                _, raw_codes = reset_recovery_codes_for_user(current_user, commit=False)
-            db.session.commit()
-            if raw_codes is not None:
+            if raw_codes:
                 return _render_recovery_codes(raw_codes)
             return redirect(url_for("auth.my_account"))
 
@@ -194,8 +195,12 @@ def verify_totp_setup():
 def disable_totp():
     """Disable Two-Factor Authentication for the current user."""
     session.pop("mfa_setup_secret", None)
-    disable_totp_for_user(current_user)
-    flash("Two-Factor TOTP Authentication has been disabled.", "success")
+    user = db.session.get(Users, current_user.id, with_for_update=True, populate_existing=True)
+    result = disable_totp_for_user(user)
+    if MfaResultStatus.RECOVERY_CODES_REQUIRED in result.statuses:
+        flash("Generate recovery codes first or disable all MFA.", "danger")
+    else:
+        flash("Two-Factor TOTP Authentication has been disabled.", "success")
     return redirect(url_for("auth.my_account"))
 
 

@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz), Thomas Crossman (github.com/crossmant1)
-Last Modified: 8/2/2026
+Last Modified: 12/14/2026
 
 File Purpose: Primary routes for the project.
 """
@@ -27,6 +27,7 @@ from flask_login import current_user, login_required, logout_user
 # Local application imports.
 from app.forms import CreateMeetingForm, MeetingCheckinForm, PollVoteForm
 from app.models import Attachments, Meetings
+from app.services.api_service import attachment_file
 from app.services.main_service import (
     MainResultStatus,
     check_in_to_meeting,
@@ -211,7 +212,10 @@ def download_file(name):
     meeting = Meetings.query.filter(Meetings.id == attachment.meeting).first_or_404()
     if not user_can_access_meeting_by_id(current_user, meeting.id):
         return jsonify({"error": "You do not have permission to access this file."}), 403
-    return send_from_directory(current_app.config["UPLOAD_FOLDER"], name)
+    filepath = attachment_file(attachment, current_app.config["UPLOAD_FOLDER"])
+    if filepath is None:
+        abort(404)
+    return send_from_directory(filepath.parent, filepath.name, download_name=attachment.filename)
 
 
 @main_bp.route('/submit-poll/<int:poll_id>', methods=['POST'])

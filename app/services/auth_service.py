@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 8/1/2026
+Last Modified: 12/14/2026
 
 File Purpose: Authentication service for the project.
 """
@@ -12,9 +12,13 @@ File Purpose: Authentication service for the project.
 # Standard library imports.
 from dataclasses import dataclass
 from enum import Enum
+import json
+from urllib import request as http
+from urllib.parse import urlencode
 
 # Third-party imports.
 from flask import current_app
+from sqlalchemy.exc import IntegrityError
 
 # Local application imports.
 from app.extensions import db
@@ -56,6 +60,33 @@ class AccountViewData:
     num_codes: int
     start_semester: str | None
     grad_semester: str | None
+
+
+def verify_recaptcha(token: str, remote_addr: str | None) -> bool:
+    """Verify a signup CAPTCHA token, using the existing CAPTCHA configuration."""
+    if current_app.testing or not current_app.config.get("RECAPTCHA_ENABLED", True):
+        return True
+    if not token:
+        return False
+
+    private_key = current_app.config.get("RECAPTCHA_PRIVATE_KEY")
+    if not private_key:
+        raise ConnectionError("CAPTCHA verification is not configured.")
+    verify_server = current_app.config.get("RECAPTCHA_VERIFY_SERVER") or (
+        "https://www.google.com/recaptcha/api/siteverify"
+    )
+    data = urlencode({"secret": private_key, "response": token, "remoteip": remote_addr})
+    try:
+        with http.urlopen(verify_server, data.encode("utf-8"), timeout=5) as response:
+            result = json.load(response)
+    except (OSError, ValueError) as error:
+        raise ConnectionError("CAPTCHA verification is unavailable.") from error
+
+    if not isinstance(result, dict) or not isinstance(result.get("success"), bool):
+        raise ConnectionError("Invalid CAPTCHA verification response.")
+    if "invalid-input-secret" in (result.get("error-codes") or []):
+        raise ConnectionError("CAPTCHA verification is not configured correctly.")
+    return result["success"]
 
 
 def authenticate_user(username: str, password: str, remote_addr: str | None) -> AuthLoginResult:
@@ -100,16 +131,19 @@ def authenticate_user(username: str, password: str, remote_addr: str | None) -> 
 
 def register_user(username: str, password: str, remote_addr: str | None) -> AuthOperationResult:
     """Create a user account if the username is available."""
-    if Users.query.filter(Users.username == username).first() is not None:
+    new_user = Users(username=username, role="user")
+    new_user.set_password(password)
+    db.session.add(new_user)
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        # The unique constraint also covers two signups arriving together.
+        if Users.query.filter_by(username=username).first() is None:
+            raise
         return AuthOperationResult(statuses=(AuthResultStatus.DUPLICATE_USERNAME,))
 
     current_app.logger.warning("New user %s from IP %s", username, remote_addr)
-    new_user = Users()
-    new_user.username = username
-    new_user.role = "user"
-    new_user.set_password(password)
-    db.session.add(new_user)
-    db.session.commit()
     return AuthOperationResult(statuses=(AuthResultStatus.SUCCESS,), user=new_user)
 
 
@@ -160,3 +194,13 @@ def update_account(
     update_user.graduated = grad_semester
     db.session.commit()
     return AuthOperationResult(statuses=(AuthResultStatus.SUCCESS,), user=update_user)
+
+
+def change_password(user: Users, current_password: str, password: str) -> AuthOperationResult:
+    """Change the password only after verifying the current password."""
+    if not user.check_password(current_password):
+        return AuthOperationResult(statuses=(AuthResultStatus.INVALID_PASSWORD,))
+
+    user.set_password(password)
+    db.session.commit()
+    return AuthOperationResult(statuses=(AuthResultStatus.SUCCESS,), user=user)

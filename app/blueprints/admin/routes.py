@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 8/1/2026
+Last Modified: 12/14/2026
 
 File Purpose: Administrator routes for the project.
 """
@@ -54,17 +54,17 @@ def admin_dashboard(meeting_id):
     meeting_times_form = MeetingTimesForm(obj=dashboard_data.meeting)
     if request.method == "POST":
         if meeting_times_form.validate_on_submit():
-            result = update_meeting_times_service(
-                meeting_id,
-                meeting_times_form.event_start.data,
-                meeting_times_form.event_end.data,
-            )
-            if result.statuses == (AdminResultStatus.MEETING_NOT_FOUND,):
+            result = update_meeting_times_service(meeting_id, {
+                "event_start": meeting_times_form.event_start.data,
+                "event_end": meeting_times_form.event_end.data,
+            })
+            if AdminResultStatus.MEETING_NOT_FOUND in result.statuses:
                 abort(404)
-            flash("Meeting times updated successfully.", "success")
-            if result.meeting_code is not None:
-                return redirect(url_for("admin.show_code", code=result.meeting_code))
-            return redirect(url_for("admin.admin_dashboard", meeting_id=meeting_id))
+            if AdminResultStatus.SUCCESS in result.statuses:
+                flash("Meeting times updated successfully.", "success")
+                if result.meeting_code is not None:
+                    return redirect(url_for("admin.show_code", code=result.meeting_code))
+                return redirect(url_for("admin.admin_dashboard", meeting_id=meeting_id))
         flash(
             "Meeting times update failed. Please correct the errors below and try again.",
             "danger",
@@ -290,6 +290,12 @@ def event_minutes(meeting_id, minutes_id=None):
     """Add minutes for a single meeting from the administrator dashboard."""
     meeting_minutes = request.form["meeting_minutes"]
     result = save_minutes_service(meeting_id, meeting_minutes, current_user.username, minutes_id)
+    if AdminResultStatus.MINUTES_EDITORS_FULL in result.statuses:
+        return jsonify({
+            "success": False,
+            "meeting_id": meeting_id,
+            "message": "The minutes editor list is full. Please start a new entry.",
+        }), 409
     if result.statuses == (AdminResultStatus.SUCCESS,):
         return jsonify(
             {
@@ -343,22 +349,18 @@ def event_add_attachment(meeting_id):
             }
         ), 201
 
-    if result.statuses == (AdminResultStatus.INVALID_FILE_TYPE,):
-        return jsonify(
-            {
-                "success": False,
-                "meeting_id": meeting_id,
-                "message": "File type not allowed.",
-            }
-        ), 400
-
-    return jsonify(
-        {
-            "success": False,
-            "meeting_id": meeting_id,
-            "message": "Specified meeting does not exist.",
-        }
-    ), 400
+    errors = {
+        AdminResultStatus.NO_FILE_SELECTED: "No selected file.",
+        AdminResultStatus.INVALID_FILE_TYPE: "File type not allowed.",
+        AdminResultStatus.INVALID_FILENAME: "File name is too long.",
+        AdminResultStatus.ATTACHMENT_EXISTS: "An attachment with that name already exists.",
+        AdminResultStatus.MEETING_NOT_FOUND: "Specified meeting does not exist.",
+    }
+    return jsonify({
+        "success": False,
+        "meeting_id": meeting_id,
+        "message": errors[result.statuses[0]],
+    }), 400
 
 
 @admin_bp.route("/remove-attachment/<int:meeting_id>/<int:attachment_id>/", methods=["POST"])
@@ -487,9 +489,11 @@ def disable_user_mfa(user_id):
 @admin_required
 def disable_user_account(user_id):
     """Disable a user's account."""
-    result = disable_user_account_service(user_id)
+    result = disable_user_account_service(user_id, current_user.id)
     if result.statuses == (AdminResultStatus.SUCCESS,):
         flash(f"Account for user {result.user.username} disabled successfully.", "success")
+    elif result.statuses == (AdminResultStatus.CANNOT_DISABLE_SELF,):
+        flash("You cannot disable your own account.", "danger")
     elif result.statuses == (AdminResultStatus.ACCOUNT_ALREADY_DISABLED,):
         flash(f"User {result.user.username}'s account is already disabled.", "danger")
     else:

@@ -4,25 +4,28 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 8/1/2026
+Last Modified: 12/14/2026
 
 File Purpose: Admin service for the project.
 """
 
 # Standard library imports.
 import datetime
-import os
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
+from uuid import uuid4
 
 # Third-party imports.
 from flask import current_app
-from werkzeug.utils import secure_filename
+from sqlalchemy.exc import SQLAlchemyError
 
 # Local application imports.
 from app.extensions import db
+from app.services.api_service import attachment_file, attachment_filename
+from app.services.mfa_service import disable_mfa_for_user
 from app.models import Attachments, Attendees, Meetings, Minutes, Users
-from app.utils import generate_meeting_code, is_admin, is_not_admin, sha_hash
+from app.utils import dayton_now, generate_meeting_code, is_admin, is_not_admin, sha_hash
 
 
 class AdminResultStatus(str, Enum):
@@ -36,12 +39,16 @@ class AdminResultStatus(str, Enum):
     ATTENDEE_EXISTS = "attendee_exists"
     ATTENDEE_NOT_FOUND = "attendee_not_found"
     MINUTES_ENTRY_NOT_FOUND = "minutes_entry_not_found"
+    MINUTES_EDITORS_FULL = "minutes_editors_full"
     NO_FILE_SELECTED = "no_file_selected"
     INVALID_FILE_TYPE = "invalid_file_type"
+    INVALID_FILENAME = "invalid_filename"
+    ATTACHMENT_EXISTS = "attachment_exists"
     ATTACHMENT_NOT_FOUND = "attachment_not_found"
     ALREADY_ADMIN = "already_admin"
     ALREADY_USER = "already_user"
     CANNOT_DEMOTE_SELF = "cannot_demote_self"
+    CANNOT_DISABLE_SELF = "cannot_disable_self"
     MFA_ALREADY_DISABLED = "mfa_already_disabled"
     ACCOUNT_ALREADY_DISABLED = "account_already_disabled"
     ACCOUNT_ALREADY_ENABLED = "account_already_enabled"
@@ -80,19 +87,6 @@ class UsersListViewData:
     most_recent_meeting_date: datetime.datetime | None
     active_user_count: int
     since: str | None
-
-
-def get_last_attended_date(username: str) -> datetime.datetime | None:
-    """Return the date of the user's most recent attended meeting."""
-    last_meeting = (
-        db.session.query(Meetings.event_start)
-        .join(Attendees, Meetings.id == Attendees.meeting)
-        .filter(Attendees.username == username)
-        .filter(Meetings.event_start is not None)
-        .order_by(Meetings.event_start.desc())
-        .first()
-    )
-    return last_meeting[0] if last_meeting else None
 
 
 def create_meeting(
@@ -138,13 +132,24 @@ def get_dashboard_data(meeting_id: int) -> AdminDashboardViewData | None:
 
 def update_meeting_times(
     meeting_id: int,
-    event_start: datetime.datetime | None,
-    event_end: datetime.datetime | None,
+    changes: dict[str, datetime.datetime | None],
 ) -> AdminOperationResult:
-    """Persist validated meeting times and update the meeting state and join code."""
-    meeting = db.session.get(Meetings, meeting_id)
+    """Validate meeting times and update the meeting state and join code."""
+    meeting = db.session.get(Meetings, meeting_id, with_for_update=True)
     if meeting is None:
         return AdminOperationResult(statuses=(AdminResultStatus.MEETING_NOT_FOUND,))
+
+    event_start = changes.get("event_start", meeting.event_start)
+    event_end = changes.get("event_end", meeting.event_end)
+    if event_start is None and "event_start" not in changes and event_end is not None:
+        return AdminOperationResult(statuses=(AdminResultStatus.INVALID_MEETING_DATA,))
+
+    now = dayton_now()
+    if event_start is not None and (
+        event_start > now
+        or (event_end is not None and (event_end > now or event_end < event_start))
+    ):
+        return AdminOperationResult(statuses=(AdminResultStatus.INVALID_MEETING_DATA,))
 
     previous_state = meeting.state
     meeting_code = None
@@ -169,7 +174,7 @@ def update_meeting_times(
 
 def start_meeting(meeting_id: int, username: str) -> AdminOperationResult:
     """Activate a meeting and generate a join code."""
-    meeting = db.session.get(Meetings, meeting_id)
+    meeting = db.session.get(Meetings, meeting_id, with_for_update=True)
     if meeting is None:
         return AdminOperationResult(statuses=(AdminResultStatus.MEETING_NOT_FOUND,))
 
@@ -182,10 +187,11 @@ def start_meeting(meeting_id: int, username: str) -> AdminOperationResult:
     meeting_code = generate_meeting_code()
     meeting.code_hash = sha_hash(meeting_code)
     meeting.state = "active"
-    meeting.event_start = datetime.datetime.now()
+    meeting.event_start = dayton_now()
 
-    attendance = Attendees(username=username, meeting=meeting_id)
-    db.session.add(attendance)
+    # A restarted meeting or a manual check-in may already include this administrator.
+    if Attendees.query.filter_by(meeting=meeting_id, username=username).first() is None:
+        db.session.add(Attendees(username=username, meeting=meeting_id))
     db.session.commit()
     current_app.logger.info("Started meeting %s by %s", meeting.id, username)
     return AdminOperationResult(
@@ -197,7 +203,7 @@ def start_meeting(meeting_id: int, username: str) -> AdminOperationResult:
 
 def reset_meeting_code(meeting_id: int) -> AdminOperationResult:
     """Generate a new join code for an active meeting."""
-    meeting = db.session.get(Meetings, meeting_id)
+    meeting = db.session.get(Meetings, meeting_id, with_for_update=True)
     if meeting is None:
         return AdminOperationResult(statuses=(AdminResultStatus.MEETING_NOT_FOUND,))
 
@@ -219,7 +225,7 @@ def reset_meeting_code(meeting_id: int) -> AdminOperationResult:
 
 def end_meeting(meeting_id: int) -> AdminOperationResult:
     """End an active meeting."""
-    meeting = db.session.get(Meetings, meeting_id)
+    meeting = db.session.get(Meetings, meeting_id, with_for_update=True)
     if meeting is None:
         return AdminOperationResult(statuses=(AdminResultStatus.MEETING_NOT_FOUND,))
 
@@ -229,7 +235,7 @@ def end_meeting(meeting_id: int) -> AdminOperationResult:
             meeting=meeting,
         )
 
-    event_end_time = datetime.datetime.now()
+    event_end_time = dayton_now()
     if meeting.event_start is not None and event_end_time < meeting.event_start:
         return AdminOperationResult(statuses=(AdminResultStatus.MEETING_STARTED_FUTURE,))
 
@@ -242,7 +248,7 @@ def end_meeting(meeting_id: int) -> AdminOperationResult:
 
 def add_attendee(meeting_id: int, attendee_username: str) -> AdminOperationResult:
     """Add an attendee to a meeting if the user exists and is not already present."""
-    meeting = db.session.get(Meetings, meeting_id)
+    meeting = db.session.get(Meetings, meeting_id, with_for_update=True)
     if meeting is None:
         return AdminOperationResult(statuses=(AdminResultStatus.MEETING_NOT_FOUND,))
 
@@ -260,7 +266,7 @@ def add_attendee(meeting_id: int, attendee_username: str) -> AdminOperationResul
 
 def remove_attendee(meeting_id: int, attendee_id: int) -> AdminOperationResult:
     """Remove an attendee from a meeting."""
-    meeting = db.session.get(Meetings, meeting_id)
+    meeting = db.session.get(Meetings, meeting_id, with_for_update=True)
     if meeting is None:
         return AdminOperationResult(statuses=(AdminResultStatus.MEETING_NOT_FOUND,))
 
@@ -280,7 +286,7 @@ def save_minutes(
     minutes_id: int | None = None,
 ) -> AdminOperationResult:
     """Create or update meeting minutes."""
-    meeting = db.session.get(Meetings, meeting_id)
+    meeting = db.session.get(Meetings, meeting_id, with_for_update=True)
     if meeting is None:
         return AdminOperationResult(statuses=(AdminResultStatus.MEETING_NOT_FOUND,))
 
@@ -289,8 +295,11 @@ def save_minutes(
         if minutes_entry is None:
             return AdminOperationResult(statuses=(AdminResultStatus.MINUTES_ENTRY_NOT_FOUND,))
 
-        if username not in minutes_entry.username_by:
-            minutes_entry.username_by += f", {username}"
+        if username not in minutes_entry.username_by.split(", "):
+            editors = f"{minutes_entry.username_by}, {username}"
+            if len(editors) > Minutes.username_by.type.length:
+                return AdminOperationResult(statuses=(AdminResultStatus.MINUTES_EDITORS_FULL,))
+            minutes_entry.username_by = editors
         minutes_entry.notes = meeting_minutes
         db.session.commit()
         return AdminOperationResult(statuses=(AdminResultStatus.SUCCESS,), minutes_entry=minutes_entry)
@@ -303,34 +312,62 @@ def save_minutes(
 
 def add_attachment(meeting_id: int, uploaded_file, upload_folder: str) -> AdminOperationResult:
     """Persist an uploaded attachment to disk and database."""
-    meeting = db.session.get(Meetings, meeting_id)
+    meeting = db.session.get(Meetings, meeting_id, with_for_update=True)
     if meeting is None:
         return AdminOperationResult(statuses=(AdminResultStatus.MEETING_NOT_FOUND,))
 
-    if uploaded_file is None or uploaded_file.filename == "":
+    if uploaded_file is None or not uploaded_file.filename:
         return AdminOperationResult(statuses=(AdminResultStatus.NO_FILE_SELECTED,))
 
-    original_filename = uploaded_file.filename.replace(" ", "_")
-    extension = original_filename.lower().split(".")[-1] if "." in original_filename else ""
-    if extension not in {"pptx", "pdf", "docx", "txt", "png", "jpg", "jpeg", "gif"}:
+    filename = attachment_filename(uploaded_file.filename)
+    extensions = {".pptx", ".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg", ".gif"}
+    if Path(filename).suffix.lower() not in extensions:
         return AdminOperationResult(statuses=(AdminResultStatus.INVALID_FILE_TYPE,))
 
-    filename = secure_filename(f"meeting-{meeting_id}-{original_filename}")
-    attachment = Attachments(
-        meeting=meeting_id,
-        filename=original_filename,
-        filepath=os.path.join(upload_folder, filename),
-    )
-    db.session.add(attachment)
-    db.session.commit()
+    filepath = Path(upload_folder) / f"meeting-{meeting_id}-{filename}"
+    if len(str(filepath)) > Attachments.filepath.type.length or len(filepath.name.encode()) > 255:
+        return AdminOperationResult(statuses=(AdminResultStatus.INVALID_FILENAME,))
+    if Attachments.query.filter_by(meeting=meeting_id, filename=filename).first() is not None:
+        return AdminOperationResult(statuses=(AdminResultStatus.ATTACHMENT_EXISTS,))
 
-    uploaded_file.save(os.path.join(upload_folder, filename))
+    filepath.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        destination = filepath.open("xb")
+    except FileExistsError:
+        # A failed cleanup can leave an unreferenced file at the original path.
+        filepath = filepath.with_name(f"{uuid4().hex}{filepath.suffix}")
+        if len(str(filepath)) > Attachments.filepath.type.length:
+            return AdminOperationResult(statuses=(AdminResultStatus.INVALID_FILENAME,))
+        destination = filepath.open("xb")
+
+    attachment = Attachments(meeting=meeting_id, filename=filename, filepath=str(filepath))
+    try:
+        with destination:
+            uploaded_file.save(destination)
+        db.session.add(attachment)
+        db.session.commit()
+    except (OSError, SQLAlchemyError):
+        db.session.rollback()
+        filepath.unlink(missing_ok=True)
+        raise
     return AdminOperationResult(statuses=(AdminResultStatus.SUCCESS,), attachment=attachment)
+
+
+def _remove_unreferenced_file(attachment: Attachments):
+    """After commit, remove a file unless another legacy attachment still references it."""
+    filepath = attachment_file(attachment, current_app.config["UPLOAD_FOLDER"])
+    if filepath is None or Attachments.query.filter_by(filepath=attachment.filepath).first():
+        return
+
+    try:
+        filepath.unlink(missing_ok=True)
+    except OSError:
+        current_app.logger.exception("Could not remove deleted attachment %s", filepath)
 
 
 def remove_attachment(meeting_id: int, attachment_id: int) -> AdminOperationResult:
     """Delete an attachment from storage and the database."""
-    meeting = db.session.get(Meetings, meeting_id)
+    meeting = db.session.get(Meetings, meeting_id, with_for_update=True)
     if meeting is None:
         return AdminOperationResult(statuses=(AdminResultStatus.MEETING_NOT_FOUND,))
 
@@ -338,46 +375,54 @@ def remove_attachment(meeting_id: int, attachment_id: int) -> AdminOperationResu
     if attachment is None:
         return AdminOperationResult(statuses=(AdminResultStatus.ATTACHMENT_NOT_FOUND,))
 
-    if attachment.filepath:
-        if os.path.exists(attachment.filepath):
-            os.remove(attachment.filepath)
-
     db.session.delete(attachment)
     db.session.commit()
+    _remove_unreferenced_file(attachment)
     return AdminOperationResult(statuses=(AdminResultStatus.SUCCESS,), attachment=attachment)
 
 
 def delete_meeting(meeting_id: int) -> AdminOperationResult:
     """Delete a meeting and all related records."""
-    meeting = db.session.get(Meetings, meeting_id)
+    meeting = db.session.get(Meetings, meeting_id, with_for_update=True)
     if meeting is None:
         return AdminOperationResult(statuses=(AdminResultStatus.MEETING_NOT_FOUND,))
 
     Attendees.query.filter_by(meeting=meeting_id).delete()
     Minutes.query.filter_by(meeting=meeting_id).delete()
-    for attachment in Attachments.query.filter_by(meeting=meeting_id).all():
-        if attachment.filepath and os.path.exists(attachment.filepath):
-            os.remove(attachment.filepath)
-    Attachments.query.filter_by(meeting=meeting_id).delete()
+    attachments = Attachments.query.filter_by(meeting=meeting_id).all()
+    for attachment in attachments:
+        db.session.delete(attachment)
     db.session.delete(meeting)
     db.session.commit()
+    for attachment in attachments:
+        _remove_unreferenced_file(attachment)
     return AdminOperationResult(statuses=(AdminResultStatus.SUCCESS,), meeting=meeting)
 
 
 def get_users_list_data(since_date: datetime.datetime | None) -> UsersListViewData:
     """Prepare the data needed by the admin users overview page."""
-    all_users = Users.query.order_by(Users.id).all()
-    for user in all_users:
-        user.meetings_attended = Attendees.query.filter_by(username=user.username).count()
-        user.last_checkin = get_last_attended_date(user.username)
+    attendance = (
+        db.session.query(
+            Users, db.func.count(Attendees.meeting.distinct()), db.func.max(Meetings.event_start)
+        )
+        .outerjoin(Attendees, Attendees.username == Users.username)
+        .outerjoin(Meetings, Meetings.id == Attendees.meeting)
+        .group_by(Users.id)
+        .order_by(Users.id)
+    )
+    all_users = []
+    for user, count, last_checkin in attendance:
+        user.meetings_attended = count
+        user.last_checkin = last_checkin
+        all_users.append(user)
 
     meetings_query = Meetings.query
     if since_date is not None:
         meetings_query = meetings_query.filter(Meetings.event_start >= since_date)
 
     most_recent_public_meeting = (
-        Meetings.query.filter(Meetings.admin_only != True)
-        .filter(Meetings.event_start is not None)
+        Meetings.query.filter(Meetings.admin_only.is_not(True))
+        .filter(Meetings.event_start.is_not(None))
         .order_by(Meetings.event_start.desc())
         .first()
     )
@@ -433,22 +478,23 @@ def demote_user(user_id: int, current_user_id: int) -> AdminOperationResult:
 
 
 def disable_user_mfa(user_id: int) -> AdminOperationResult:
-    """Disable two-factor authentication for a user."""
-    user = db.session.get(Users, user_id)
+    """Disable MFA and clear recovery codes, including those left by an earlier reset."""
+    user = db.session.get(Users, user_id, with_for_update=True, populate_existing=True)
     if user is None:
         return AdminOperationResult(statuses=(AdminResultStatus.USER_NOT_FOUND,))
-    if not user.mfa_active:
-        return AdminOperationResult(statuses=(AdminResultStatus.MFA_ALREADY_DISABLED,), user=user)
 
-    user.mfa_active = False
-    user.totp_active = False
-    user.totp_secret = None
-    db.session.commit()
-    return AdminOperationResult(statuses=(AdminResultStatus.SUCCESS,), user=user)
+    status = (
+        AdminResultStatus.SUCCESS if user.mfa_active else AdminResultStatus.MFA_ALREADY_DISABLED
+    )
+    disable_mfa_for_user(user)
+    return AdminOperationResult(statuses=(status,), user=user)
 
 
-def disable_user_account(user_id: int) -> AdminOperationResult:
-    """Disable a user account."""
+def disable_user_account(user_id: int, current_user_id: int) -> AdminOperationResult:
+    """Disable another user's account."""
+    if user_id == current_user_id:
+        return AdminOperationResult(statuses=(AdminResultStatus.CANNOT_DISABLE_SELF,))
+
     user = db.session.get(Users, user_id)
     if user is None:
         return AdminOperationResult(statuses=(AdminResultStatus.USER_NOT_FOUND,))

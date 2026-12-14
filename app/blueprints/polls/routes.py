@@ -4,13 +4,10 @@
 """
 Project Name: ACM-Meeting-Records 
 Project Author(s): Thomas Crossman (github.com/crossmant1), Joseph Lefkovitz (github.com/lefkovitz)
-Last Modfied: August 1, 2026. 
+Last Modified: 12/14/2026
 
 File Purpose: Polling routes for polling system
 """
-
-# Standard library imports.
-from datetime import datetime
 
 # Third-party imports.
 from flask import (
@@ -32,6 +29,7 @@ from app.services.polls_service import (
     get_polls_list_data,
 )
 from app.__init__ import admin_required
+from app.utils import dayton_now
 
 polls_bp = Blueprint('polls', __name__, url_prefix='/admin', template_folder='templates')
 
@@ -77,7 +75,7 @@ def polls_list():
                           voted_questions=view_data.voted_questions,
                           form=form,
                           delete_poll_form=delete_poll_form,
-                          datetime_now=datetime.now())
+                          datetime_now=dayton_now())
 
 @polls_bp.route("/create-poll/", methods=["POST"])
 @login_required

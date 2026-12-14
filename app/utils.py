@@ -3,7 +3,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 7/26/2025
+Last Modified: 12/14/2026
 
 File Purpose: Provide utilities used by the webserver for the project.
 """
@@ -12,11 +12,21 @@ import hashlib
 import os
 import secrets
 import string
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from flask_login import AnonymousUserMixin
 
 from app.models import Meetings, Users
+
+DAYTON_TIMEZONE = ZoneInfo("America/New_York")
+
+
+def dayton_now() -> datetime:
+    """Use the same local clock for database writes and comparisons on every host."""
+    return datetime.now(DAYTON_TIMEZONE).replace(tzinfo=None)
+
 
 def get_env_bool(variable_name):
     """ Read an environment variable as a boolean. """

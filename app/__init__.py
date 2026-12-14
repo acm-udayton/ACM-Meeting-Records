@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 10/30/2026
+Last Modified: 12/14/2026
 
 File Purpose: Application factory for the project.
 """
@@ -19,18 +19,15 @@ from importlib.metadata import version, PackageNotFoundError
 from dotenv import load_dotenv
 from flask import Flask, render_template, abort, redirect, url_for
 from flask_login import current_user
-from flask_jwt_extended import get_jwt, verify_jwt_in_request
+from flask_jwt_extended import verify_jwt_in_request
 from flask_openapi3 import OpenAPI, Info
-from flask_wtf import CSRFProtect
-from app.models import Users
-
-from app.utils import is_admin, is_not_admin
+from werkzeug.exceptions import HTTPException
 
 # Local application imports.
-from .extensions import db, login_manager, migrate, jwt
-from .utils import get_env_bool
-
-csrf = CSRFProtect()
+from .blueprints.api_v1.auth import get_current_account
+from .extensions import csrf, db, login_manager, migrate, jwt
+from .models import Users
+from .utils import get_env_bool, is_admin, is_not_admin
 
 # Name must match `name = "acm-meeting-records"` in pyproject.toml
 PACKAGE_NAME = "acm-meeting-records"
@@ -56,10 +53,10 @@ def jwt_admin_required(f):
     """ Route decorator to restrict API access to admin users. """
     @wraps(f)
     def decorated_admin_jwt_required(*args, **kwargs):
-        verify_jwt_in_request()
-        claims = get_jwt()
-        if claims.get("role") != "admin":
-            return {"error": "Admin access required", "flashed_messages": {}}, 403
+        verify_jwt_in_request(locations=["headers"])
+        user = get_current_account()
+        if is_not_admin(user):
+            abort(403, description="Administrator access is required.")
         return f(*args, **kwargs)
     return decorated_admin_jwt_required
 
@@ -102,9 +99,18 @@ def configure_logging():
 
 def register_error_handlers(app):
     """ Register Flask Error Handling. """
+    from .blueprints.api_v1.errors import (  # pylint: disable=import-outside-toplevel
+        http_error_response,
+        is_api_v1_request,
+    )
+
+    app.register_error_handler(HTTPException, http_error_response)
+
     @app.errorhandler(401)
     def authentication_required(e):
         """ Handle HTTP 401. """
+        if is_api_v1_request():
+            return http_error_response(e)
         app.logger.error(e)
         return render_template(
             "error.html",
@@ -115,6 +121,8 @@ def register_error_handlers(app):
     @app.errorhandler(403)
     def forbidden(e):
         """ Handle HTTP 403. """
+        if is_api_v1_request():
+            return http_error_response(e)
         app.logger.error(e)
         return render_template(
             "error.html",
@@ -125,6 +133,8 @@ def register_error_handlers(app):
     @app.errorhandler(404)
     def page_not_found(e):
         """ Handle HTTP 404. """
+        if is_api_v1_request():
+            return http_error_response(e)
         app.logger.error(e)
         return render_template(
             "error.html",
@@ -135,6 +145,8 @@ def register_error_handlers(app):
     @app.errorhandler(405)
     def method_not_allowed(e):
         """ Handle HTTP 405. """
+        if is_api_v1_request():
+            return http_error_response(e)
         app.logger.error(e)
         return render_template(
             "error.html",
@@ -210,7 +222,6 @@ def create_app(use_test_config=False):
     jwt.init_app(app)
 
     # Configure Flask-Login.
-    from .models import Users  # pylint: disable=import-outside-toplevel
     @login_manager.user_loader
     def loader_user(user_id):
         """ Flask-Login login manager in combination with Flask-SQL-Alchemy. """
@@ -260,6 +271,7 @@ def create_app(use_test_config=False):
     from .blueprints.auth import auth_bp # pylint: disable=import-outside-toplevel
     from .blueprints.main import main_bp # pylint: disable=import-outside-toplevel
     from .blueprints.api import api_bp # pylint: disable=import-outside-toplevel
+    from .blueprints.api_v1.routes import register_api_v1 # pylint: disable=import-outside-toplevel
     from .blueprints.mfa import mfa_bp # pylint: disable=import-outside-toplevel
     from .blueprints.polls import polls_bp # pylint: disable=import-outside-toplevel
     from .blueprints.jwt_api import jwt_bp # pylint: disable=import-outside-toplevel
@@ -268,6 +280,7 @@ def create_app(use_test_config=False):
     app.register_blueprint(mfa_bp, url_prefix="/mfa")
     app.register_blueprint(main_bp)
     app.register_blueprint(api_bp, url_prefix="/api")
+    register_api_v1(app)
     app.register_blueprint(polls_bp, url_prefix="/admin")
     app.register_api(jwt_bp, url_prefix="/api/v1/jwt")
 
