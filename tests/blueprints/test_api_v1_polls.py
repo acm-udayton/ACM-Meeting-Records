@@ -1,0 +1,138 @@
+#!/usr/bin/env python
+# tests/blueprints/test_api_v1_polls.py
+
+"""
+Project Name: ACM-Meeting-Records
+Project Author(s): Ethan Lally (github.com/ethanlally)
+Last Modified: 12/3/2026
+
+File Purpose: API contracts for poll management, results and personal responses.
+"""
+
+from datetime import datetime
+
+import pytest
+from flask_jwt_extended import create_access_token
+
+from app.extensions import db
+from app.models import Poll, PollFreeResponse, PollVoter, Users
+
+BASE = "/api/v1/polls"
+BALLOT = {
+    "title": "Next meeting",
+    "questions": [
+        {"question_text": "Days?", "options": ["Mon", "Fri"], "allow_multiple_responses": True},
+        {"question_text": "Private vote?", "options": ["Yes", "No"], "private_vote": True},
+        {"question_text": "Comments?", "is_free_response": True, "immutable_question": True},
+    ],
+}
+
+
+@pytest.fixture
+def access(app):
+    app.config.update(
+        WTF_CSRF_ENABLED=True, JWT_SECRET_KEY="polls-api-test-key-longer-than-32-bytes",
+    )
+    admin = Users(username="organizer", password="unused", role="admin", activated=True)
+    member = Users(username="member", password="unused", role="user", activated=True)
+    db.session.add_all([admin, member])
+    db.session.commit()
+    headers = [{"Authorization": f"Bearer {create_access_token(identity=str(user.id))}"}
+               for user in (admin, member)]
+    return app.test_client(use_cookies=False), *headers
+
+
+def test_poll_management(access):
+    client, admin, member = access
+    year = datetime.now().year + 1
+    created = client.post(BASE, headers=admin, json={
+        **BALLOT, "poll_expires": f"{year}-07-15T16:30:00Z",
+    })
+    assert created.status_code == 201
+    poll = created.json
+    url = f"{BASE}/{poll['id']}"
+    summary = {
+        "id": poll["id"], "title": BALLOT["title"], "poll_expires": f"{year}-07-15T12:30:00-04:00",
+    }
+    assert client.get(BASE, headers=member).json == [summary]
+    assert client.get(url, headers=member).json == poll
+    public, private, free = poll["questions"]
+    assert public["allow_multiple_responses"] and private["private_vote"]
+    assert free["is_free_response"] and free["immutable_question"] and free["options"] == []
+    assert [option["option_text"] for option in private["options"]] == ["Yes", "No"]
+    assert all(set(option) == {"id", "option_text"} for option in private["options"])
+    own = client.get(url + "/responses/me", headers=member)
+    assert own.json == {"poll_id": poll["id"], "answers": []}
+    assert client.delete(url, headers=member).status_code == 403
+    assert client.delete(url, headers=admin).status_code == 204
+    assert client.get(url, headers=admin).status_code == 404
+    assert client.get(BASE, headers=admin).json == []
+
+
+def test_poll_creation_validation(access):
+    client, admin, member = access
+    assert client.post(BASE, headers=member, json=BALLOT).status_code == 403
+    for changes in (
+        {"title": " "}, {"poll_expires": "2000-01-01T09:00:00"}, {"questions": []},
+        {"questions": [{"question_text": "Choice with no options"}]},
+        {"questions": [{"question_text": "Free text", "is_free_response": True, "options": ["A"]}]},
+    ):
+        response = client.post(BASE, headers=admin, json={**BALLOT, **changes})
+        assert response.status_code == 422
+        assert response.mimetype == "application/problem+json"
+    assert client.get(BASE, headers=admin).json == []
+
+
+def test_poll_results_and_personal_answers(access):
+    client, admin, member = access
+    poll_id = client.post(BASE, headers=admin, json=BALLOT).json["id"]
+    poll = db.session.get(Poll, poll_id)
+    public, private, free = poll.questions
+    member_id = Users.query.filter_by(username="member").one().id
+    selected = public.options[0]
+    selected.votes = 1
+    private.options[0].votes = 1
+    db.session.add_all([
+        # Older voter records identify their poll through the question.
+        PollVoter(user_id=member_id, question_id=public.id, option_id=selected.id),
+        PollFreeResponse(user_id=member_id, question_id=free.id, response_text="More workshops",
+                         created_at=datetime(2026, 1, 15, 9)),
+    ])
+    db.session.commit()
+
+    url = f"{BASE}/{poll_id}"
+    results = client.get(url + "/results", headers=member)
+    assert results.status_code == 200
+    assert results.json == {"poll_id": poll_id, "questions": [{
+        "question_id": public.id, "question_text": "Days?", "options": [
+            {"id": option.id, "option_text": option.option_text, "votes": option.votes}
+            for option in public.options
+        ],
+    }]}
+    all_results = client.get(url + "/results", headers=admin).json["questions"]
+    assert [row["question_id"] for row in all_results] == [public.id, private.id, free.id]
+    assert all_results[1]["options"][0]["votes"] == 1
+    assert all_results[2]["free_responses"] == [
+        {"response_text": "More workshops", "created_at": "2026-01-15T09:00:00-05:00"},
+    ]
+    own = url + "/responses/me"
+    assert client.get(own, headers=member).json == {"poll_id": poll_id, "answers": [
+        {"question_id": public.id, "option_ids": [selected.id]},
+        {"question_id": free.id, "response_text": "More workshops"},
+    ]}
+    assert client.get(own, headers=admin).json == {"poll_id": poll_id, "answers": []}
+
+
+def test_expired_poll_visibility_and_authentication(access):
+    client, admin, member = access
+    expired = Poll(title="Archived", poll_expires=datetime(2020, 1, 1, 12))
+    db.session.add(expired)
+    db.session.commit()
+    url = f"{BASE}/{expired.id}"
+    assert client.get(BASE).status_code == 401
+    assert client.get(BASE, headers=member).json == []
+    assert client.get(BASE, headers=admin).json[0]["id"] == expired.id
+    for suffix in ("", "/results", "/responses/me"):
+        assert client.get(url + suffix).status_code == 401
+        assert client.get(url + suffix, headers=member).status_code == 404
+        assert client.get(url + suffix, headers=admin).status_code == 200
