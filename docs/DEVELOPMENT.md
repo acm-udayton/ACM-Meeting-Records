@@ -90,6 +90,7 @@ ACM-Meeting-Records
 │   ├── <a href="#route-map">/blueprints</a>
 │   │   ├── <a href="#routes-admin">admin</a>
 │   │   ├── <a href="#routes-api">api</a>
+│   │   ├── <a href="#routes-api-v1">api_v1</a>
 │   │   ├── <a href="#routes-auth">auth</a>
 │   │   ├── <a href="#api-jwt">jwt_api</a>
 │   │   ├── <a href="#routes-main">main</a>
@@ -235,9 +236,9 @@ For more information on how to use Flask-WTF, please refer to the official docum
 <summary id="flask-openapi3"><strong>Flask-OpenAPI3</strong></summary>
 <br>
 
-Flask-OpenAPI3 is a Flask extension that provides seamless integration with the OpenAPI 3.0 specification. It allows you to define your API endpoints using Python decorators and automatically generates OpenAPI documentation for your application. This makes it easy to document your API and provides a way for other developers to understand and use your endpoints. We use the Swagger UI integration, and you can find the dashboard at `/openapi/swagger` (without a trailing slash). Scalar is also available at `/openapi/scalar`; both interfaces use the same specification at `/openapi/openapi.json`. Only API blueprints registered with `app.register_api()` contribute their documented operations.
+Swagger UI (`/openapi/swagger`) and Scalar (`/openapi/scalar`) use the same generated specification at `/openapi/openapi.json`.
 
-To add a new API endpoint, you can use the `@api.get`, `@api.post`, `@api.put`, or `@api.delete` decorators to define the HTTP method for your endpoint. You can also specify the path, summary, description, and response schema for your endpoint using the decorator parameters. Flask-OpenAPI3 will then generate the OpenAPI documentation based on these definitions. You must use pydantic models to define the request and response schemas for your endpoints. Flask-OpenAPI3 validates requests against these models. Serialize response models explicitly with `model_dump(mode="json")`; declaring a response schema alone does not filter the returned data.
+Add endpoints to the relevant blueprint in `app/blueprints/api_v1/`. Create new blueprints with `create_api_blueprint()` and register them with `api_v1_bp.register_api()` in `routes.py`. Keep business logic in `app/services/`. Flask-OpenAPI3 validates requests against Pydantic models. Serialize JSON responses explicitly with `model_dump(mode="json")`.
 
 For more information on how to use Flask-OpenAPI3, please refer to the official documentation: https://flask-openapi3.readthedocs.io/en/latest/
 </details>
@@ -246,11 +247,9 @@ For more information on how to use Flask-OpenAPI3, please refer to the official 
 <summary id="flask-jwt-extended"><strong>Flask-JWT-Extended</strong></summary>
 <br>
 
-Flask-JWT-Extended is a Flask extension that provides seamless integration with the JWT (JSON Web Token) standard. It allows you to easily add authentication and authorization to your Flask application using JWTs. With Flask-JWT-Extended, you can issue new tokens, refresh existing tokens, and validate token authenticity. This extension is particularly useful for implementing secure API endpoints and managing user sessions.
+Sign in with `POST /api/v1/jwt/login/`. If MFA is required, send the returned `mfa_token` and verification code (`token`) to `redirect_to`. Use `Authorization: Bearer <access_token>` for protected requests and the refresh token as the bearer token for `POST /api/v1/jwt/refresh`.
 
-We use Flask-JWT-Extended to handle user authentication and authorization in our application's `v1.11+` RESTful API. On API login, we create both access and refresh tokens for the user. The access token is used to authenticate API requests, while the refresh token is used to obtain a new access token when the current one expires. We have implemented a `/refresh` endpoint that allows clients to refresh their access tokens using a valid refresh token. This ensures that users can maintain their sessions without having to log in again.
-
-You can add the decorator `@jwt_required()` to any API route to protect it and require a valid access token for access. Additionally, you can use the `@jwt_required(refresh=True)` decorator for routes that require a valid refresh token. This allows you to control access to your API endpoints based on the user's authentication status.
+Protect v1 routes with `@jwt_required(locations=["headers"])` and resolve the active account with `get_current_account()`. Use `@jwt_admin_required` for administrator actions.
 
 For more information on how to use Flask-JWT-Extended, please refer to the official documentation: https://flask-jwt-extended.readthedocs.io/en/latest/
 </details>
@@ -267,7 +266,7 @@ Document each endpoint. Include the route, overarching function, and return. If 
 
 For POST requests, specify the type of data that should be expected, if any. This is usually specified by the Flask-WTF form used on the page. Also make note of what templates send data to the endpoint.
 
-Unless explicitly exempted, POST requests are protected by the application's Flask-WTF CSRF validation.
+Flask-WTF protects web forms against CSRF. The `/api/v1` blueprints are exempt and use bearer tokens for protected operations.
 
 <details>
 <summary id="routes-admin"><strong>Admin Routes</strong></summary>
@@ -421,7 +420,7 @@ Unless explicitly exempted, POST requests are protected by the application's Fla
 </details>
 
 <details>
-  <summary id="routes-api"><strong>API Routes</strong></summary>
+  <summary id="routes-api"><strong>Web Application API (/api)</strong></summary>
   <br>
   <p>
     Gets and returns various app data. 
@@ -817,12 +816,18 @@ Unless explicitly exempted, POST requests are protected by the application's Fla
 
 <br>
 
-The `v1.11+` API utilizes Swagger UI (`/openapi/swagger`) for API documentation and testing. The following blueprints create API endpoints and routes that are documented within Swagger UI:
+<details>
+<summary id="routes-api-v1"><strong>REST API (/api/v1)</strong></summary>
+
+The `api_v1` blueprint covers accounts, MFA, user administration, meetings, attendance, minutes, attachments and polls. Errors use `application/problem+json`. See [Swagger UI or Scalar](#flask-openapi3) for endpoints and schemas.
+
+</details>
 
 <details>
-<summary id="api-jwt"><strong>JWT API</strong></summary>
-<br>
-<p>The JWT API provides endpoints for managing JSON Web Tokens, including issuing new tokens, refreshing existing tokens, and validating token authenticity. <br>This section of the API implements the functionality of the authentication and mfa routes.</p>
+<summary id="api-jwt"><strong>JWT API (/api/v1/jwt)</strong></summary>
+
+The separate `jwt_api` blueprint handles [sign-in, MFA verification and token refresh](#flask-jwt-extended).
+
 </details>
 
 ### Extension & Inclusion Summary
