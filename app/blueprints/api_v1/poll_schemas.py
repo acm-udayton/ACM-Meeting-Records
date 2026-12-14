@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 12/3/2026
+Last Modified: 12/13/2026
 
 File Purpose: Request and response schemas for the versioned polls API.
 """
@@ -129,14 +129,32 @@ class PollResultsResponse(BaseModel):
 
 class PollChoiceAnswer(BaseModel):
     """The current user's selections for one question."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+
     question_id: int
     option_ids: list[int]
 
 
 class PollTextAnswer(BaseModel):
     """The current user's answer to one free-text question."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+
     question_id: int
     response_text: str
+
+
+class PollAnswersUpdateRequest(BaseModel):
+    """Replace only the supplied answers. Use an empty list to clear a multiple-choice selection."""
+    model_config = ConfigDict(extra="forbid")
+
+    answers: list[PollChoiceAnswer | PollTextAnswer] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_unique_questions(self) -> "PollAnswersUpdateRequest":
+        """Each question may appear only once in an update."""
+        if len({answer.question_id for answer in self.answers}) != len(self.answers):
+            raise ValueError("Duplicate question ID.")
+        return self
 
 
 class PollAnswersResponse(BaseModel):

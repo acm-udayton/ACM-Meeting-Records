@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 12/3/2026
+Last Modified: 12/13/2026
 
 File Purpose: API contracts for poll management, results and personal responses.
 """
@@ -123,6 +123,85 @@ def test_poll_results_and_personal_answers(access):
     assert client.get(own, headers=admin).json == {"poll_id": poll_id, "answers": []}
 
 
+def test_patch_poll_answers(access):
+    client, admin, member = access
+    poll = client.post(BASE, headers=admin, json=BALLOT).json
+    url = f"{BASE}/{poll['id']}"
+    own = url + "/responses/me"
+    multiple, single, free = poll["questions"]
+    answers = [
+        {"question_id": multiple["id"], "option_ids": [o["id"] for o in multiple["options"]]},
+        {"question_id": single["id"], "option_ids": [single["options"][0]["id"]]},
+        {"question_id": free["id"], "response_text": "More workshops"},
+    ]
+    for submitted in (answers, answers, [answers[2]]):
+        response = client.patch(own, headers=member, json={"answers": submitted})
+        assert response.status_code == 200
+        assert response.json == {"poll_id": poll["id"], "answers": answers}
+    results = client.get(url + "/results", headers=admin).json["questions"]
+    assert [o["votes"] for o in results[0]["options"]] == [1, 1]
+    assert len(results[2]["free_responses"]) == 1
+
+    clear = {"question_id": multiple["id"], "option_ids": []}
+    change = {"question_id": single["id"], "option_ids": [single["options"][1]["id"]]}
+    updated = client.patch(own, headers=member, json={"answers": [clear, change]})
+    assert updated.json == {"poll_id": poll["id"], "answers": [change, answers[2]]}
+    assert client.get(own, headers=member).json == updated.json
+    results = client.get(url + "/results", headers=admin).json["questions"]
+    assert [o["votes"] for o in results[0]["options"]] == [0, 0]
+    assert [o["votes"] for o in results[1]["options"]] == [0, 1]
+
+
+def test_invalid_poll_answers_leave_no_votes(access):
+    client, admin, member = access
+    poll = client.post(BASE, headers=admin, json=BALLOT).json
+    other = client.post(BASE, headers=admin, json=BALLOT).json["questions"][2]
+    url = f"{BASE}/{poll['id']}"
+    own = url + "/responses/me"
+    multiple, single, free = poll["questions"]
+    choice = multiple["options"][0]["id"]
+    valid = {"question_id": multiple["id"], "option_ids": [choice]}
+    for answers in (
+        [valid, valid],
+        [{**valid, "option_ids": [choice, choice]}],
+        [{**valid, "response_text": "Both"}],
+        [valid, {"question_id": other["id"], "response_text": "Another poll"}],
+        [valid, {"question_id": single["id"], "option_ids": [choice]}],
+        [valid, {"question_id": single["id"], "option_ids": [o["id"] for o in single["options"]]}],
+        [valid, {"question_id": single["id"], "response_text": "Yes"}],
+        [valid, {"question_id": free["id"], "response_text": "  "}],
+    ):
+        response = client.patch(own, headers=member, json={"answers": answers})
+        assert response.status_code == 422
+        assert response.mimetype == "application/problem+json"
+    assert client.get(own, headers=member).json["answers"] == []
+    results = client.get(url + "/results", headers=member).json["questions"]
+    assert [o["votes"] for o in results[0]["options"]] == [0, 0]
+
+
+def test_immutable_poll_answer_conflicts_are_atomic(access):
+    client, admin, member = access
+    days, private, comments = BALLOT["questions"]
+    poll = client.post(BASE, headers=admin, json={
+        **BALLOT, "questions": [{**days, "immutable_question": True}, private, comments],
+    }).json
+    url = f"{BASE}/{poll['id']}"
+    own = url + "/responses/me"
+    multiple, single, free = poll["questions"]
+    selected = {"question_id": multiple["id"], "option_ids": [multiple["options"][0]["id"]]}
+    text = {"question_id": free["id"], "response_text": "Original"}
+    saved = client.patch(own, headers=member, json={"answers": [selected, text]})
+    assert saved.status_code == 200
+    valid = {"question_id": single["id"], "option_ids": [single["options"][0]["id"]]}
+    for conflict in ({**selected, "option_ids": []}, {**text, "response_text": "Changed"}):
+        response = client.patch(own, headers=member, json={"answers": [valid, conflict]})
+        assert response.status_code == 409
+        assert response.mimetype == "application/problem+json"
+    assert client.get(own, headers=member).json == saved.json
+    results = client.get(url + "/results", headers=admin).json["questions"]
+    assert [o["votes"] for o in results[1]["options"]] == [0, 0]
+
+
 def test_expired_poll_visibility_and_authentication(access):
     client, admin, member = access
     expired = Poll(title="Archived", poll_expires=datetime(2020, 1, 1, 12))
@@ -136,3 +215,11 @@ def test_expired_poll_visibility_and_authentication(access):
         assert client.get(url + suffix).status_code == 401
         assert client.get(url + suffix, headers=member).status_code == 404
         assert client.get(url + suffix, headers=admin).status_code == 200
+
+    own = url + "/responses/me"
+    body = {"answers": [{"question_id": 1, "response_text": "Too late"}]}
+    assert client.patch(own, json=body).status_code == 401
+    assert client.patch(own, headers=member, json=body).status_code == 404
+    assert client.patch(own, headers=admin, json=body).status_code == 409
+    missing = f"{BASE}/{expired.id + 1}/responses/me"
+    assert client.patch(missing, headers=member, json=body).status_code == 404

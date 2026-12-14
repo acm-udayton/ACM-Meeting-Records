@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 12/3/2026
+Last Modified: 12/13/2026
 
 File Purpose: Polls service for the project.
 """
@@ -16,9 +16,13 @@ from enum import Enum
 from operator import attrgetter
 from zoneinfo import ZoneInfo
 
+# Third-party imports.
+from sqlalchemy.exc import SQLAlchemyError
+
 # Local application imports.
 from app.extensions import db
 from app.models import Poll, PollFreeResponse, PollOption, PollQuestion, PollVoter
+from app.services.main_service import MainResultStatus, handle_frq, handle_mcq
 
 
 class PollResultStatus(str, Enum):
@@ -27,6 +31,9 @@ class PollResultStatus(str, Enum):
     SUCCESS = "success"
     INVALID_POLL_EXPIRATION = "invalid_poll_expiration"
     POLL_NOT_FOUND = "poll_not_found"
+    POLL_EXPIRED = "poll_expired"
+    INVALID_ANSWER = "invalid_answer"
+    IMMUTABLE_ANSWER = "immutable_answer"
 
 
 @dataclass(slots=True)
@@ -105,6 +112,62 @@ def get_poll_answers(poll: Poll, user_id: int) -> dict:
             "question_id": response.question_id, "response_text": response.response_text,
         }
     return {"poll_id": poll.id, "answers": [answers[key] for key in sorted(answers)]}
+
+
+def _valid_poll_answer(question: PollQuestion | None, answer: dict) -> bool:
+    """Check the answer type, selection count and option ownership against this ballot."""
+    if question is None:
+        return False
+    if question.is_free_response:
+        return bool(answer.get("response_text", "").strip())
+
+    option_ids = answer.get("option_ids")
+    if option_ids is None or (not question.allow_multiple_responses and len(option_ids) != 1):
+        return False
+    choices = set(option_ids)
+    return len(choices) == len(option_ids) and choices.issubset(o.id for o in question.options)
+
+
+def update_poll_answers(poll_id: int, user_id: int, answers: list[dict]) -> PollOperationResult:
+    """Save only the submitted answers, committing votes and totals together."""
+    poll = db.session.get(Poll, poll_id, with_for_update=True)
+    if poll is None:
+        return PollOperationResult(statuses=(PollResultStatus.POLL_NOT_FOUND,))
+    now = datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None)
+    if poll.poll_expires and poll.poll_expires <= now:
+        return PollOperationResult(statuses=(PollResultStatus.POLL_EXPIRED,))
+
+    questions = {question.id: question for question in poll.questions}
+    for answer in answers:
+        question = questions.get(answer["question_id"])
+        if not _valid_poll_answer(question, answer):
+            return PollOperationResult(statuses=(PollResultStatus.INVALID_ANSWER,))
+        # A blank form field is ignored, but an explicit empty selection requests a clear.
+        if question.immutable_question and answer.get("option_ids") == []:
+            if PollVoter.query.filter_by(question_id=question.id, user_id=user_id).first():
+                return PollOperationResult(statuses=(PollResultStatus.IMMUTABLE_ANSWER,))
+
+    try:
+        for answer in answers:
+            question_id = answer["question_id"]
+            if "response_text" in answer:
+                result = handle_frq(user_id, question_id, answer["response_text"])
+            else:
+                result = handle_mcq(user_id, question_id, answer["option_ids"])
+            if MainResultStatus.SUCCESS not in result.statuses:
+                db.session.rollback()
+                status = PollResultStatus.INVALID_ANSWER
+                if result.statuses[0] in (
+                    MainResultStatus.IMMUTABLE_RESPONSE, MainResultStatus.IMMUTABLE_RESPONSES,
+                ):
+                    status = PollResultStatus.IMMUTABLE_ANSWER
+                return PollOperationResult(statuses=(status,))
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        raise
+
+    return PollOperationResult(statuses=(PollResultStatus.SUCCESS,), poll=poll)
 
 
 def get_polls_list_data(user_id: int | None) -> PollsListViewData:

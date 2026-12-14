@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 12/3/2026
+Last Modified: 12/13/2026
 
 File Purpose: Poll management, ballot and result routes for the versioned API.
 """
@@ -19,14 +19,14 @@ from app import jwt_admin_required
 from app.models import Poll
 from app.services.polls_service import (
     PollResultStatus, create_poll, delete_poll, get_poll_answers, get_poll_results,
-    get_visible_poll, get_visible_polls,
+    get_visible_poll, get_visible_polls, update_poll_answers,
 )
 from . import create_api_blueprint
 from .auth import get_current_account, is_current_account_admin
 from .errors import problem_response
 from .poll_schemas import (
-    PollAnswersResponse, PollCreateRequest, PollListResponse, PollPath, PollResponse,
-    PollResultsResponse,
+    PollAnswersResponse, PollAnswersUpdateRequest, PollCreateRequest, PollListResponse,
+    PollPath, PollResponse, PollResultsResponse,
 )
 
 polls_bp = create_api_blueprint(
@@ -96,6 +96,30 @@ def api_get_poll_answers(path: PollPath):
     user = get_current_account()
     poll = _visible_poll(path.poll_id, user.role == "admin")
     response = PollAnswersResponse.model_validate(get_poll_answers(poll, user.id))
+    return jsonify(response.model_dump(mode="json"))
+
+
+@polls_bp.patch("/<poll_id>/responses/me", responses={
+    200: PollAnswersResponse, 404: poll_missing,
+    409: problem_response("The poll has expired or a saved answer cannot be changed."),
+    422: problem_response("Invalid answers for this poll."),
+})
+@jwt_required(locations=["headers"])
+def api_update_poll_answers(path: PollPath, body: PollAnswersUpdateRequest):
+    """Save the supplied answers together and return all of the user's saved answers."""
+    user = get_current_account()
+    result = update_poll_answers(path.poll_id, user.id, body.model_dump()["answers"])
+    status = result.statuses[0]
+    if status == PollResultStatus.POLL_EXPIRED and user.role == "admin":
+        abort(409, description="The poll has expired.")
+    if status in (PollResultStatus.POLL_NOT_FOUND, PollResultStatus.POLL_EXPIRED):
+        abort(404, description="Poll not found.")
+    if status == PollResultStatus.INVALID_ANSWER:
+        abort(422, description="Invalid answers for this poll.")
+    if status == PollResultStatus.IMMUTABLE_ANSWER:
+        abort(409, description="A saved answer cannot be changed.")
+
+    response = PollAnswersResponse.model_validate(get_poll_answers(result.poll, user.id))
     return jsonify(response.model_dump(mode="json"))
 
 

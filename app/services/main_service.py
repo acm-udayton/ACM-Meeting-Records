@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz), Thomas Crossman (github.com/crossmant1)
-Last Modified: 11/17/2026
+Last Modified: 12/13/2026
 
 File Purpose: Main service for the project.
 """
@@ -459,7 +459,8 @@ def submit_poll_responses(
     selected_options: dict[int, list[str]],
 ) -> PollSubmissionResult:
     """Apply and commit all responses submitted for a poll."""
-    poll = db.session.get(Poll, poll_id)
+    # Serialize vote count changes with submissions from the API.
+    poll = db.session.get(Poll, poll_id, with_for_update=True)
     if poll is None:
         return PollSubmissionResult(statuses=(MainResultStatus.POLL_NOT_FOUND,))
 
