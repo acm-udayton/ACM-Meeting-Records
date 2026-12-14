@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/9/2026
+Last Modified: 12/14/2026
 
 File Purpose: Pytest for the versioned API profile and password endpoints.
 """
@@ -45,6 +45,7 @@ def test_api_profile(app, account):
     db.session.commit()
     response = app.test_client().get(PROFILE, headers=headers)
     assert response.status_code == 200
+    assert response.cache_control.no_store
     assert response.json == {
         "id": user.id, "username": user.username, "role": "user", "activated": True,
         "start_semester": "FA 2024", "grad_semester": "SP 2028",

@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 11/9/2026
+Last Modified: 12/14/2026
 
 File Purpose: Authentication service for the project.
 """
@@ -18,6 +18,7 @@ from urllib.parse import urlencode
 
 # Third-party imports.
 from flask import current_app
+from sqlalchemy.exc import IntegrityError
 
 # Local application imports.
 from app.extensions import db
@@ -130,16 +131,19 @@ def authenticate_user(username: str, password: str, remote_addr: str | None) -> 
 
 def register_user(username: str, password: str, remote_addr: str | None) -> AuthOperationResult:
     """Create a user account if the username is available."""
-    if Users.query.filter(Users.username == username).first() is not None:
+    new_user = Users(username=username, role="user")
+    new_user.set_password(password)
+    db.session.add(new_user)
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        # The unique constraint also covers two signups arriving together.
+        if Users.query.filter_by(username=username).first() is None:
+            raise
         return AuthOperationResult(statuses=(AuthResultStatus.DUPLICATE_USERNAME,))
 
     current_app.logger.warning("New user %s from IP %s", username, remote_addr)
-    new_user = Users()
-    new_user.username = username
-    new_user.role = "user"
-    new_user.set_password(password)
-    db.session.add(new_user)
-    db.session.commit()
     return AuthOperationResult(statuses=(AuthResultStatus.SUCCESS,), user=new_user)
 
 

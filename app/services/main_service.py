@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz), Thomas Crossman (github.com/crossmant1)
-Last Modified: 12/13/2026
+Last Modified: 12/14/2026
 
 File Purpose: Main service for the project.
 """
@@ -12,7 +12,6 @@ File Purpose: Main service for the project.
 # Standard library imports.
 import logging
 from dataclasses import dataclass
-from datetime import datetime
 from enum import Enum
 
 # Third-party imports.
@@ -31,7 +30,7 @@ from app.models import (
     PollQuestion,
     PollVoter,
 )
-from app.utils import sha_hash, filter_by_role
+from app.utils import dayton_now, sha_hash
 
 LOGGER = logging.getLogger(__name__)
 
@@ -123,7 +122,7 @@ def get_home_view_data(user_id: int | None, is_admin: bool) -> HomeViewData:
 
     featured_meeting = recent_meetings.pop(0) if recent_meetings else None
     all_polls = Poll.query.filter(
-        Poll.poll_expires.is_(None) | (Poll.poll_expires > datetime.now())
+        Poll.poll_expires.is_(None) | (Poll.poll_expires > dayton_now())
     ).all()
 
     voted_questions: set[int] = set()
@@ -199,9 +198,15 @@ def check_in_to_meeting(
     code: str,
 ) -> MainOperationResult:
     """Check a user into an active meeting when all requirements are met."""
-    meeting = db.session.get(Meetings, meeting_id)
+    meeting = db.session.get(Meetings, meeting_id, with_for_update=True)
     if meeting is None:
         return MainOperationResult(statuses=(MainResultStatus.MEETING_NOT_FOUND,))
+
+    if meeting.admin_only and not user_is_admin:
+        return MainOperationResult(
+            statuses=(MainResultStatus.ADMIN_ONLY_RESTRICTED,),
+            meeting=meeting,
+        )
 
     if meeting.state != "active":
         return MainOperationResult(
@@ -218,12 +223,6 @@ def check_in_to_meeting(
     if sha_hash(code) != meeting.code_hash:
         return MainOperationResult(
             statuses=(MainResultStatus.INVALID_MEETING_CODE,),
-            meeting=meeting,
-        )
-
-    if meeting.admin_only and not user_is_admin:
-        return MainOperationResult(
-            statuses=(MainResultStatus.ADMIN_ONLY_RESTRICTED,),
             meeting=meeting,
         )
 
@@ -271,7 +270,7 @@ def handle_frq(user_id: int, question_id: int, response_text: str) -> MainOperat
             )
 
         existing_response.response_text = response_text
-        existing_response.created_at = db.func.now()
+        existing_response.created_at = dayton_now()
         return MainOperationResult(
             statuses=(MainResultStatus.SUCCESS,),
             changes_made=True,
@@ -281,6 +280,7 @@ def handle_frq(user_id: int, question_id: int, response_text: str) -> MainOperat
         user_id=user_id,
         question_id=question_id,
         response_text=response_text,
+        created_at=dayton_now(),
     )
     db.session.add(new_response)
     return MainOperationResult(
@@ -464,7 +464,7 @@ def submit_poll_responses(
     if poll is None:
         return PollSubmissionResult(statuses=(MainResultStatus.POLL_NOT_FOUND,))
 
-    if poll.poll_expires and poll.poll_expires <= datetime.now():
+    if poll.poll_expires and poll.poll_expires <= dayton_now():
         return PollSubmissionResult(statuses=(MainResultStatus.POLL_EXPIRED,))
 
     question_results: list[MainOperationResult] = []

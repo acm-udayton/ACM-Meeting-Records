@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/23/2026
+Last Modified: 12/14/2026
 
 File Purpose: Manage MFA methods for the authenticated API account.
 """
@@ -36,18 +36,11 @@ mfa_bp = create_api_blueprint(
 totp_enabled = problem_response("TOTP is already enabled.")
 
 
-@mfa_bp.after_request
-def prevent_mfa_response_caching(response):
-    """Keep enrollment details and recovery codes out of caches."""
-    response.cache_control.no_store = True
-    return response
-
-
 @mfa_bp.post("/totp/setup", responses={200: TotpSetupResponse, 409: totp_enabled})
 @jwt_required(locations=["headers"])
 def api_begin_totp_setup():
     """Start TOTP enrollment with a five-minute setup token."""
-    result, token, uri = begin_api_totp_setup(get_current_account())
+    result, token, uri = begin_api_totp_setup(get_current_account(for_update=True))
     if MfaResultStatus.TOTP_ALREADY_ENABLED in result.statuses:
         abort(409, description="TOTP is already enabled.")
     response = TotpSetupResponse(setup_token=token, provisioning_uri=uri)
@@ -81,7 +74,7 @@ def api_confirm_totp_setup(body: TotpConfirmationRequest):
 @jwt_required(locations=["headers"])
 def api_disable_totp():
     """Disable TOTP and keep recovery codes available for login."""
-    result = disable_totp_for_user(get_current_account(for_update=True), require_recovery=True)
+    result = disable_totp_for_user(get_current_account(for_update=True))
     if MfaResultStatus.RECOVERY_CODES_REQUIRED in result.statuses:
         abort(409, description="Generate recovery codes first or disable all MFA.")
     return "", 204

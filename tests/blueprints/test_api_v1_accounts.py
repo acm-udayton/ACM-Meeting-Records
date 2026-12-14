@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/3/2026
+Last Modified: 12/14/2026
 
 File Purpose: Pytest for the versioned API account registration endpoint.
 """
@@ -73,6 +73,8 @@ def test_api_account_registration_validation(app, changes, field):
 @pytest.mark.parametrize("require_email, enforce_domain, username, status", [
     (False, True, "plainuser", 201),
     (False, False, "x" * 65, 422),
+    (True, True, "x" * 52 + "@example.com", 201),  # 64 characters, the login limit.
+    (True, True, "x" * 53 + "@example.com", 422),
     (True, False, "member@udayton.edu", 201),
     (True, True, "member@udayton.edu", 422),
 ])

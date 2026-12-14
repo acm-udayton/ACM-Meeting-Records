@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/28/2026
+Last Modified: 12/14/2026
 
 File Purpose: User administration routes for the versioned API.
 """
@@ -44,6 +44,8 @@ def _check_user_result(result: AdminOperationResult):
         abort(404, description="User not found.")
     if AdminResultStatus.CANNOT_DEMOTE_SELF in result.statuses:
         abort(409, description="You cannot demote your own account.")
+    if AdminResultStatus.CANNOT_DISABLE_SELF in result.statuses:
+        abort(409, description="You cannot disable your own account.")
 
 
 @users_bp.get("", responses={200: UserListResponse})
@@ -52,7 +54,7 @@ def api_list_users(query: UserListQuery):
     """List registered users with all-time attendance and dashboard statistics."""
     since = datetime.combine(query.since, time.min) if query.since is not None else None
     response = UserListResponse.model_validate(get_users_list_data(since))
-    return jsonify(response.model_dump(mode="json")), 200, {"Cache-Control": "no-store"}
+    return jsonify(response.model_dump(mode="json"))
 
 
 @users_bp.put("/<user_id>/role", responses={
@@ -69,14 +71,16 @@ def api_set_user_role(path: UserPath, body: UserRoleRequest):
     return jsonify(AccountResponse.model_validate(result.user).model_dump())
 
 
-@users_bp.put("/<user_id>/activation", responses={200: AccountResponse, 404: user_missing})
+@users_bp.put("/<user_id>/activation", responses={
+    200: AccountResponse, 404: user_missing, 409: problem_response("You cannot disable yourself."),
+})
 @jwt_admin_required
 def api_set_user_activation(path: UserPath, body: UserActivationRequest):
     """Enable or disable sign-in for the target account."""
     if body.activated:
         result = enable_user_account(path.user_id)
     else:
-        result = disable_user_account(path.user_id)
+        result = disable_user_account(path.user_id, int(get_jwt_identity()))
     _check_user_result(result)
     return jsonify(AccountResponse.model_validate(result.user).model_dump())
 

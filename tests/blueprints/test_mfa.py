@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 6/6/2026
+Last Modified: 12/14/2026
 
 File Purpose: Pytest for the blueprints/mfa endpoints.
 """
@@ -352,7 +352,7 @@ def test_verify_totp_setup_success_redirect_recovery(flask_app):
 def test_verify_totp_setup_success_redirect_account(flask_app):
     """Test valid token redirects straight to account if recovery codes already exist."""
     with flask_app.app_context():
-        user = Users(username="setupuser2", role="user", activated=True, totp_active=False)
+        user = Users(username="setupuser2", role="user", activated=True, mfa_active=True)
         user.set_password("password")
         db.session.add(user)
         db.session.commit()
@@ -459,6 +459,8 @@ def test_disable_totp_success(flask_app):
         user.set_password("password")
         user.totp_secret = pyotp.random_base32()
         db.session.add(user)
+        db.session.flush()
+        db.session.add(RecoveryCodes(user_id=user.id, code_hash="existing"))
         db.session.commit()
 
         test_client = flask_app.test_client()

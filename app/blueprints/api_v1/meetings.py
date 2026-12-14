@@ -4,14 +4,14 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/17/2026
+Last Modified: 12/14/2026
 
 File Purpose: Meeting routes for the versioned API.
 """
 
 # Third-party imports.
 from flask import abort, jsonify
-from flask_jwt_extended import get_jwt, jwt_required
+from flask_jwt_extended import jwt_required
 from flask_openapi3 import Tag
 
 # Local application imports.
@@ -26,9 +26,9 @@ from app.services.admin_service import (
     start_meeting,
     update_meeting_times,
 )
-from app.services.api_service import get_meeting, get_visible_meeting, get_visible_meetings
+from app.services.api_service import get_visible_meeting, get_visible_meetings
 from . import create_api_blueprint
-from .auth import is_current_account_admin
+from .auth import get_current_account, is_current_account_admin
 from .errors import PROBLEM_MEDIA_TYPE, ProblemDetails
 from .schemas import (
     MeetingCreateRequest,
@@ -71,7 +71,7 @@ def _meeting_update_response(result: AdminOperationResult):
     if AdminResultStatus.MEETING_NOT_FOUND in result.statuses:
         abort(404, description="Meeting not found.")
     if AdminResultStatus.INVALID_MEETING_DATA in result.statuses:
-        abort(422, description="Meeting times cannot be in the future or end before they start.")
+        abort(422, description="Use past or current times with a start no later than the end.")
     if AdminResultStatus.MEETING_STATE_INVALID in result.statuses:
         abort(409, description="The meeting's current state does not allow this operation.")
     if AdminResultStatus.MEETING_STARTED_FUTURE in result.statuses:
@@ -81,9 +81,7 @@ def _meeting_update_response(result: AdminOperationResult):
         **MeetingResponse.model_validate(result.meeting).model_dump(),
         meeting_code=result.meeting_code,
     )
-    http_response = jsonify(response.model_dump(mode="json"))
-    http_response.headers["Cache-Control"] = "no-store"
-    return http_response, 200
+    return jsonify(response.model_dump(mode="json"))
 
 
 @meetings_bp.get(
@@ -97,7 +95,7 @@ def api_meetings():
     """Get public meetings, including private meetings for authenticated administrators."""
     meetings = get_visible_meetings(is_current_account_admin())
     response = MeetingListResponse.model_validate(meetings)
-    return jsonify(response.model_dump(mode="json")), 200, {"Cache-Control": "no-store"}
+    return jsonify(response.model_dump(mode="json"))
 
 
 @meetings_bp.get(
@@ -120,7 +118,7 @@ def api_meeting(path: MeetingPath):
     if meeting is None:
         abort(404, description="Meeting not found.")
     response = MeetingResponse.model_validate(meeting)
-    return jsonify(response.model_dump(mode="json")), 200, {"Cache-Control": "no-store"}
+    return jsonify(response.model_dump(mode="json"))
 
 
 @meetings_bp.post(
@@ -133,7 +131,7 @@ def api_meeting(path: MeetingPath):
 def api_create_meeting(body: MeetingCreateRequest):
     """Create a meeting in the not-started state."""
     result = create_meeting(
-        body.title, body.description, body.admin_only, get_jwt()["username"],
+        body.title, body.description, body.admin_only, get_current_account().username,
     )
     if AdminResultStatus.INVALID_MEETING_DATA in result.statuses:
         abort(422, description="Title and description must not be blank.")
@@ -157,16 +155,7 @@ def api_create_meeting(body: MeetingCreateRequest):
 @jwt_admin_required
 def api_update_meeting_times(path: MeetingPath, body: MeetingTimesUpdateRequest):
     """Correct meeting times and return a new join code if the meeting is reopened."""
-    meeting = get_meeting(path.meeting_id)
-    if meeting is None:
-        abort(404, description="Meeting not found.")
-
-    changes = body.model_dump(exclude_unset=True)
-    event_start = changes.get("event_start", meeting.event_start)
-    event_end = changes.get("event_end", meeting.event_end)
-    if event_start is None and "event_start" not in changes and event_end is not None:
-        abort(422, description="An end time requires a start time.")
-    result = update_meeting_times(path.meeting_id, event_start, event_end)
+    result = update_meeting_times(path.meeting_id, body.model_dump(exclude_unset=True))
     return _meeting_update_response(result)
 
 
@@ -179,7 +168,7 @@ def api_update_meeting_times(path: MeetingPath, body: MeetingTimesUpdateRequest)
 @jwt_admin_required
 def api_start_meeting(path: MeetingPath):
     """Start a meeting, record the administrator's attendance, and return its join code."""
-    result = start_meeting(path.meeting_id, get_jwt()["username"])
+    result = start_meeting(path.meeting_id, get_current_account().username)
     return _meeting_update_response(result)
 
 

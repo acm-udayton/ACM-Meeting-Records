@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 11/23/2026
+Last Modified: 12/14/2026
 
 File Purpose: MFA routes for the project.
 """
@@ -195,8 +195,12 @@ def verify_totp_setup():
 def disable_totp():
     """Disable Two-Factor Authentication for the current user."""
     session.pop("mfa_setup_secret", None)
-    disable_totp_for_user(current_user)
-    flash("Two-Factor TOTP Authentication has been disabled.", "success")
+    user = db.session.get(Users, current_user.id, with_for_update=True, populate_existing=True)
+    result = disable_totp_for_user(user)
+    if MfaResultStatus.RECOVERY_CODES_REQUIRED in result.statuses:
+        flash("Generate recovery codes first or disable all MFA.", "danger")
+    else:
+        flash("Two-Factor TOTP Authentication has been disabled.", "success")
     return redirect(url_for("auth.my_account"))
 
 

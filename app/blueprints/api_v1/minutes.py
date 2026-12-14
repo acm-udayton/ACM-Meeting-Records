@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/18/2026
+Last Modified: 12/14/2026
 
 File Purpose: Meeting minutes routes for the versioned API.
 """
@@ -45,7 +45,7 @@ def api_minutes(path: MeetingPath):
     if get_visible_meeting(path.meeting_id, is_current_account_admin()) is None:
         abort(404, description="Meeting not found.")
     response = MinutesListResponse.model_validate(get_minutes_dicts(path.meeting_id))
-    return jsonify(response.model_dump(mode="json")), 200, {"Cache-Control": "no-store"}
+    return jsonify(response.model_dump(mode="json"))
 
 
 def _save_minutes(meeting_id: int, notes: str, minutes_id: int | None = None):
@@ -55,6 +55,8 @@ def _save_minutes(meeting_id: int, notes: str, minutes_id: int | None = None):
         abort(404, description="Meeting not found.")
     if AdminResultStatus.MINUTES_ENTRY_NOT_FOUND in result.statuses:
         abort(404, description="Minutes entry not found.")
+    if AdminResultStatus.MINUTES_EDITORS_FULL in result.statuses:
+        abort(409, description="The minutes editor list is full. Please start a new entry.")
     response = MinutesResponse.model_validate(result.minutes_entry)
     return jsonify(response.model_dump(mode="json")), 201 if minutes_id is None else 200
 
@@ -75,6 +77,7 @@ def api_create_minutes(path: MeetingPath, body: MinutesRequest):
     responses={
         **write_errors, 200: MinutesResponse,
         404: problem_response("Meeting or minutes entry not found."),
+        409: problem_response("The minutes editor list is full."),
     },
 )
 @jwt_admin_required

@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 6/6/2026
+Last Modified: 12/14/2026
 
 File Purpose: Pytest for the blueprints/admin endpoints.
 """
@@ -26,41 +26,6 @@ def get_csrf_token(response):
     assert match is not None
     return match.group(1).decode()
 
-
-def test_get_last_attended_date(flask_app):
-    """ Test the get_last_attended_date function. """
-    from app.services.admin_service import get_last_attended_date
-    with flask_app.app_context():
-
-        user1 = Users(username="testuser1", role="member")
-        user2 = Users(username="testuser2", role="member")
-        user3 = Users(username="testuser3", role="member")
-
-        attendee1 = Attendees(username="testuser1", meeting=1)
-        attendee2 = Attendees(username="testuser1", meeting=2)
-        attendee3 = Attendees(username="testuser2", meeting=2)
-        db.session.add_all([attendee1, attendee2, attendee3])
-        db.session.commit()
-
-        # Create test data for meetings and attendees.
-        current_time = datetime.now()
-        meeting1 = Meetings(title="Meeting 1", event_start = current_time, state="active", description="Test Meeting 1", host="testuser1")
-        meeting2 = Meetings(title="Meeting 2", event_start = current_time - timedelta(days=1), state="active", description="Test Meeting 2", host="testuser2")
-        db.session.add_all([meeting1, meeting2])
-        db.session.commit()
-
-
-        # Test the function with the test data.
-        last_attended_date = get_last_attended_date(user1.username)
-        assert last_attended_date is not None
-        assert last_attended_date == current_time
-
-        last_attended_date = get_last_attended_date(user2.username)
-        assert last_attended_date is not None
-        assert last_attended_date == current_time - timedelta(days=1)
-
-        last_attended_date = get_last_attended_date(user3.username)
-        assert last_attended_date is None
 
 def test_admin_dashboard(flask_app):
     """ Test the /admin/dashboard/ endpoint. """

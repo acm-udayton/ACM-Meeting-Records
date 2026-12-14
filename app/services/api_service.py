@@ -4,11 +4,12 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 11/18/2026
+Last Modified: 12/14/2026
 
 File Purpose: API service for the project.
 """
 
+import re
 from pathlib import Path
 
 # Local application imports.
@@ -24,7 +25,7 @@ def get_attendee_dicts(meeting_id: int) -> list[dict]:
 
 def get_minutes_dicts(meeting_id: int) -> list[dict]:
     """Return minutes data for a meeting as dictionaries."""
-    minutes = Minutes.query.filter_by(meeting=meeting_id).all()
+    minutes = Minutes.query.filter_by(meeting=meeting_id).order_by(Minutes.id).all()
     return [minute.to_dict() for minute in minutes]
 
 
@@ -38,13 +39,19 @@ def get_meeting_state_title(meeting_id: int) -> str | None:
 
 def get_attachment_dicts(meeting_id: int) -> list[dict]:
     """Return attachment data for a meeting as dictionaries."""
-    attachments = Attachments.query.filter_by(meeting=meeting_id).all()
+    attachments = Attachments.query.filter_by(meeting=meeting_id).order_by(Attachments.id).all()
     return [attachment.to_dict() for attachment in attachments]
 
 
 def get_attachment(meeting_id: int, attachment_id: int) -> Attachments | None:
     """Return an attachment belonging to the given meeting."""
     return Attachments.query.filter_by(meeting=meeting_id, id=attachment_id).first()
+
+
+def attachment_filename(filename: str) -> str:
+    """Keep Unicode letters and the extension without retaining directories or punctuation."""
+    name = Path(filename.replace("\\", "/")).name
+    return re.sub(r"[^\w.-]+", "_", name).strip("._")
 
 
 def attachment_file(attachment: Attachments, upload_folder: str) -> Path | None:
@@ -70,8 +77,3 @@ def get_visible_meeting(meeting_id: int, user_is_admin: bool = False) -> Meeting
     if not user_is_admin:
         query = query.filter(Meetings.admin_only.is_not(True))
     return query.first()
-
-
-def get_meeting(meeting_id: int) -> Meetings | None:
-    """Return a meeting for an authorized administrator, regardless of visibility."""
-    return db.session.get(Meetings, meeting_id)

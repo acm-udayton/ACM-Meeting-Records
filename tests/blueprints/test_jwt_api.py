@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 11/1/2026
+Last Modified: 12/14/2026
 
 File Purpose: Pytest for the blueprints/jwt_api endpoints.
 """
@@ -63,6 +63,7 @@ def test_login_tokens(app):
 def test_login_invalid_input(app, body):
     response = app.test_client().post(f"{BASE}/login/", json=body)
     assert response.status_code == 422
+    assert response.mimetype == "application/problem+json"
 
 
 @pytest.mark.parametrize("failure", ["unknown_user", "wrong_password", "inactive"])
@@ -220,6 +221,7 @@ def test_openapi_contract(app):
     operation = spec["paths"][f"{BASE}/login/"]["post"]
     assert "application/json" in operation["requestBody"]["content"]
     assert {"200", "401", "422"} <= operation["responses"].keys()
+    assert "application/problem+json" in operation["responses"]["422"]["content"]
     assert not operation.get("parameters")
     schemas = spec["components"]["schemas"]
     assert len(schemas["LoginResponse"]["anyOf"]) == 2

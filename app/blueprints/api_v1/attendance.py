@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/17/2026
+Last Modified: 12/14/2026
 
 File Purpose: Meeting attendance routes for the versioned API.
 """
@@ -19,7 +19,7 @@ from app.services.api_service import get_attendee_dicts, get_visible_meeting
 from app.services.main_service import MainResultStatus, check_in_to_meeting
 from . import create_api_blueprint
 from .auth import get_current_account, is_current_account_admin
-from .errors import PROBLEM_MEDIA_TYPE, ProblemDetails
+from .errors import problem_response
 from .schemas import (
     AttendeeCreateRequest,
     AttendeeListResponse,
@@ -31,39 +31,16 @@ from .schemas import (
 
 attendance_bp = create_api_blueprint("attendance", __name__, url_prefix="/meetings")
 attendance_tag = Tag(name="Attendance")
-attendance_access_responses = {
-    401: {
-        "description": "A valid access token for an active account is required.",
-        "content": {PROBLEM_MEDIA_TYPE: {"schema": ProblemDetails.model_json_schema()}},
-    },
-    403: {
-        "description": "Administrator access is required, or the meeting code is incorrect.",
-        "content": {PROBLEM_MEDIA_TYPE: {"schema": ProblemDetails.model_json_schema()}},
-    },
-    404: {
-        "description": "Meeting, account, or attendee not found.",
-        "content": {PROBLEM_MEDIA_TYPE: {"schema": ProblemDetails.model_json_schema()}},
-    },
-}
-attendance_create_responses = {
-    201: AttendeeResponse,
-    **attendance_access_responses,
-    409: {
-        "description": "The meeting is inactive or the account is already checked in.",
-        "content": {PROBLEM_MEDIA_TYPE: {"schema": ProblemDetails.model_json_schema()}},
-    },
-}
+auth_error = problem_response("A valid access token for an active account is required.")
+admin_error = problem_response("Administrator access is required.")
+meeting_missing = problem_response("Meeting not found.")
 
 
 @attendance_bp.get(
     "/<meeting_id>/attendees",
     tags=[attendance_tag],
     security=[{}, {"Bearer": []}],
-    responses={
-        200: AttendeeListResponse,
-        401: attendance_access_responses[401],
-        404: attendance_access_responses[404],
-    },
+    responses={200: AttendeeListResponse, 401: auth_error, 404: meeting_missing},
 )
 @jwt_required(optional=True, locations=["headers"])
 def api_attendees(path: MeetingPath):
@@ -71,22 +48,24 @@ def api_attendees(path: MeetingPath):
     if get_visible_meeting(path.meeting_id, is_current_account_admin()) is None:
         abort(404, description="Meeting not found.")
     response = AttendeeListResponse.model_validate(get_attendee_dicts(path.meeting_id))
-    return jsonify(response.model_dump(mode="json")), 200, {"Cache-Control": "no-store"}
+    return jsonify(response.model_dump(mode="json"))
 
 
 @attendance_bp.post(
     "/<meeting_id>/check-in",
     tags=[attendance_tag],
     security=[{"Bearer": []}],
-    responses=attendance_create_responses,
+    responses={
+        201: AttendeeResponse, 401: auth_error, 404: meeting_missing,
+        403: problem_response("Meeting code is incorrect."),
+        409: problem_response("Meeting is inactive or the account is already checked in."),
+    },
 )
 @jwt_required(locations=["headers"])
 def api_check_in(path: MeetingPath, body: MeetingCheckInRequest):
     """Record the authenticated account's attendance with a valid join code."""
     user = get_current_account()
     user_is_admin = user.role == "admin"
-    if get_visible_meeting(path.meeting_id, user_is_admin) is None:
-        abort(404, description="Meeting not found.")
     result = check_in_to_meeting(
         path.meeting_id, user.username, user_is_admin, user.activated, body.code,
     )
@@ -108,7 +87,11 @@ def api_check_in(path: MeetingPath, body: MeetingCheckInRequest):
     "/<meeting_id>/attendees",
     tags=[attendance_tag],
     security=[{"Bearer": []}],
-    responses=attendance_create_responses,
+    responses={
+        201: AttendeeResponse, 401: auth_error, 403: admin_error,
+        404: problem_response("Meeting or account not found."),
+        409: problem_response("Account is already checked in."),
+    },
 )
 @jwt_admin_required
 def api_add_attendee(path: MeetingPath, body: AttendeeCreateRequest):
@@ -128,7 +111,10 @@ def api_add_attendee(path: MeetingPath, body: AttendeeCreateRequest):
     "/<meeting_id>/attendees/<attendee_id>",
     tags=[attendance_tag],
     security=[{"Bearer": []}],
-    responses={204: {"description": "Attendee removed."}, **attendance_access_responses},
+    responses={
+        204: {"description": "Attendee removed."}, 401: auth_error, 403: admin_error,
+        404: problem_response("Meeting or attendee not found."),
+    },
 )
 @jwt_admin_required
 def api_remove_attendee(path: AttendeePath):

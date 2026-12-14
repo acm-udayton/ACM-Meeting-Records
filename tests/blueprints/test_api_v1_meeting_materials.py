@@ -4,18 +4,19 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/18/2026
+Last Modified: 12/14/2026
 
 File Purpose: API contracts for meeting minutes and attachments.
 """
 
 from io import BytesIO
+from unittest.mock import patch
 
 import pytest
 from flask_jwt_extended import create_access_token
 
 from app.extensions import db
-from app.models import Meetings, Users
+from app.models import Meetings, Minutes, Users
 
 BASE = "/api/v1/meetings"
 
@@ -57,6 +58,17 @@ def test_minutes_write_and_read(materials):
     cleared = client.put(item, headers=admin, json={"notes": ""})
     assert cleared.status_code == 200
     assert cleared.json["notes"] == ""
+
+
+def test_full_minutes_editor_list_preserves_notes(materials):
+    client, public, _, admin, _ = materials
+    entry = Minutes(meeting=public, notes="Original", username_by="a" * 250)
+    db.session.add(entry)
+    db.session.commit()
+    url = f"{BASE}/{public}/minutes"
+    response = client.put(f"{url}/{entry.id}", headers=admin, json={"notes": "Updated"})
+    assert response.status_code == 409
+    assert client.get(url).json[0]["notes"] == "Original"
 
 
 def test_private_minutes_and_input_errors(materials):
@@ -104,6 +116,22 @@ def test_attachment_upload_download_and_delete(materials):
     assert deleted.data == b""
     assert client.get(url).json == []
     assert client.get(item + "/download").status_code == 404
+
+
+def test_attachment_reupload_after_cleanup_failure(materials, tmp_path):
+    client, public, _, admin, _ = materials
+    url = f"{BASE}/{public}/attachments"
+    name = "概要.pdf"
+    created = upload(client, url, admin, filename=name)
+    assert created.json["filename"] == name
+    with patch("pathlib.Path.unlink", side_effect=PermissionError):
+        assert client.delete(f"{url}/{created.json['id']}", headers=admin).status_code == 204
+    new = upload(client, url, admin, content=b"new", filename=name)
+    assert new.status_code == 201
+    assert new.json["filename"] == name
+    assert (tmp_path / f"meeting-{public}-{name}").read_bytes() == b"public file"
+    assert client.get(f"{url}/{new.json['id']}/download").data == b"new"
+    assert client.get(f"/uploads/meeting-{public}-{name}").data == b"new"
 
 
 def test_private_attachment_visibility(materials):

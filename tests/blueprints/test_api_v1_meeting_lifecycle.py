@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/17/2026
+Last Modified: 12/14/2026
 
 File Purpose: Pytest for the versioned API meeting lifecycle endpoints.
 """
@@ -78,6 +78,20 @@ def test_api_meeting_lifecycle(app, admin, private):
     assert public.status_code == (404 if private else 200)
     assert "meeting_code" not in public.json
     assert "code_hash" not in public.json
+
+
+def test_restarting_meeting_preserves_one_admin_check_in(app, admin, meeting):
+    """Resetting a meeting's times must not duplicate the host's attendance."""
+    user, headers = admin
+    client = app.test_client()
+    url = f"{BASE}/{meeting.id}"
+    assert client.post(url + "/start", headers=headers).status_code == 200
+    assert client.post(url + "/end", headers=headers).status_code == 200
+    cleared = client.patch(url, headers=headers, json={"event_start": None})
+    assert cleared.json["state"] == "not started"
+    assert client.post(url + "/start", headers=headers).status_code == 200
+    attendees = client.get(url + "/attendees", headers=headers).json
+    assert [entry["username"] for entry in attendees] == [user.username]
 
 
 @pytest.mark.parametrize("method, suffix", [

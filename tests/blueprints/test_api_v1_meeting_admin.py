@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/17/2026
+Last Modified: 12/14/2026
 
 File Purpose: Pytest for the versioned API meeting creation and time updates.
 """
@@ -62,7 +62,7 @@ def test_api_create_meeting(app, admin, private):
 
 @pytest.mark.parametrize("changes", [
     {"title": ""}, {"title": "x" * 129}, {"description": "x" * 251},
-    {"description": "   "}, {"host": "someone-else"},
+    {"description": "   "}, {"host": "someone-else"}, {"admin_only": "yes"},
 ])
 def test_api_create_meeting_validation(app, admin, changes):
     """Reject invalid creation data without persisting a meeting."""

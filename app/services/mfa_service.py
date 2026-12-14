@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 11/23/2026
+Last Modified: 12/14/2026
 
 File Purpose: MFA service for the project.
 """
@@ -26,6 +26,7 @@ import qrcode
 # Local application imports.
 from app.extensions import db
 from app.models import RecoveryCodes, Users
+from app.utils import sha_hash
 
 
 class MfaResultStatus(str, Enum):
@@ -162,12 +163,15 @@ def begin_api_totp_setup(user: Users) -> tuple[MfaOperationResult, str | None, s
     if user.totp_active:
         return MfaOperationResult((MfaResultStatus.TOTP_ALREADY_ENABLED,), user), None, None
 
-    secret = pyotp.random_base32()
+    # A restart replaces the pending secret and a reset clears it. Login still requires
+    # totp_active, which only changes after successful confirmation.
+    user.generate_totp_secret()
     token = create_access_token(
         identity=str(user.id), expires_delta=timedelta(minutes=5),
-        additional_claims={"type": "totp_setup", "secret": secret},
+        additional_claims={"type": "totp_setup", "secret_hash": sha_hash(user.totp_secret)},
     )
-    uri = _provisioning_uri(user, secret)
+    uri = user.get_totp_uri()
+    db.session.commit()
     return MfaOperationResult((MfaResultStatus.SUCCESS,), user), token, uri
 
 
@@ -183,10 +187,13 @@ def confirm_api_totp_setup(
     except (PyJWTError, JWTExtendedException):
         claims = {}
     identity = claims.get(current_app.config["JWT_IDENTITY_CLAIM"])
-    if claims.get("type") != "totp_setup" or identity != str(user.id):
+    if (
+        claims.get("type") != "totp_setup" or identity != str(user.id)
+        or not user.totp_secret or claims.get("secret_hash") != sha_hash(user.totp_secret)
+    ):
         return MfaOperationResult((MfaResultStatus.INVALID_SETUP_TOKEN,), user), []
 
-    return verify_and_enable_totp(user, code, claims["secret"])
+    return verify_and_enable_totp(user, code, user.totp_secret)
 
 
 def verify_and_enable_totp(
@@ -206,12 +213,12 @@ def verify_and_enable_totp(
             statuses=(MfaResultStatus.INVALID_TOTP,), user=user
         ), []
 
-    user.totp_secret = secret
-    user.mfa_active = True
-    user.totp_active = True
+    # Older MFA resets could leave recovery codes on a disabled account.
     codes = []
-    if not user_has_recovery_codes(user):
+    if not user.mfa_active or not user_has_recovery_codes(user):
         _, codes = reset_recovery_codes_for_user(user, commit=False)
+    user.totp_secret = secret
+    user.totp_active = True
     db.session.commit()
     return MfaOperationResult(statuses=(MfaResultStatus.SUCCESS,), user=user), codes
 
@@ -242,10 +249,9 @@ def reset_recovery_codes_for_user(
     )
 
 
-def disable_totp_for_user(user: Users, *, require_recovery: bool = False) -> MfaOperationResult:
-    """Clear TOTP, optionally requiring a remaining recovery code for login."""
-    if (require_recovery and user.mfa_active and user.totp_active
-            and not user_has_recovery_codes(user)):
+def disable_totp_for_user(user: Users) -> MfaOperationResult:
+    """Keep a login method available when disabling TOTP alone."""
+    if user.mfa_active and user.totp_active and not user_has_recovery_codes(user):
         return MfaOperationResult((MfaResultStatus.RECOVERY_CODES_REQUIRED,), user)
 
     user.totp_active = False

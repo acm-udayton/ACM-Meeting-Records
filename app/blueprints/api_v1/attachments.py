@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/18/2026
+Last Modified: 12/14/2026
 
 File Purpose: Meeting attachment routes for the versioned API.
 """
@@ -12,12 +12,11 @@ File Purpose: Meeting attachment routes for the versioned API.
 from flask import abort, current_app, jsonify, send_file
 from flask_jwt_extended import jwt_required
 from flask_openapi3 import Tag
-from werkzeug.utils import secure_filename
 
 from app import jwt_admin_required
 from app.services.admin_service import AdminResultStatus, add_attachment, remove_attachment
 from app.services.api_service import (
-    attachment_file, get_attachment, get_attachment_dicts, get_visible_meeting,
+    attachment_file, attachment_filename, get_attachment, get_attachment_dicts, get_visible_meeting,
 )
 from . import create_api_blueprint
 from .auth import is_current_account_admin
@@ -45,7 +44,7 @@ def api_attachments(path: MeetingPath):
     if get_visible_meeting(path.meeting_id, is_current_account_admin()) is None:
         abort(404, description="Meeting not found.")
     response = AttachmentListResponse.model_validate(get_attachment_dicts(path.meeting_id))
-    return jsonify(response.model_dump(mode="json")), 200, {"Cache-Control": "no-store"}
+    return jsonify(response.model_dump(mode="json"))
 
 
 @attachments_bp.post(
@@ -98,12 +97,12 @@ def api_download_attachment(path: AttachmentPath):
     if filepath is None:
         abort(404, description="Attachment not found.")
     try:
-        response = send_file(filepath, as_attachment=True, mimetype="application/octet-stream",
-                             download_name=secure_filename(attachment.filename) or "attachment")
+        return send_file(
+            filepath, as_attachment=True, mimetype="application/octet-stream",
+            download_name=attachment_filename(attachment.filename) or "attachment",
+        )
     except FileNotFoundError:
         abort(404, description="Attachment not found.")
-    response.headers["Cache-Control"] = "no-store"
-    return response
 
 
 @attachments_bp.delete(

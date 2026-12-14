@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 12/13/2026
+Last Modified: 12/14/2026
 
 File Purpose: Poll management, ballot and result routes for the versioned API.
 """
@@ -18,8 +18,8 @@ from flask_openapi3 import Tag
 from app import jwt_admin_required
 from app.models import Poll
 from app.services.polls_service import (
-    PollResultStatus, create_poll, delete_poll, get_poll_answers, get_poll_results,
-    get_visible_poll, get_visible_polls, update_poll_answers,
+    PollResultStatus, create_poll, delete_poll, get_poll_answers, get_poll_questions,
+    get_poll_results, get_visible_poll, get_visible_polls, update_poll_answers,
 )
 from . import create_api_blueprint
 from .auth import get_current_account, is_current_account_admin
@@ -40,13 +40,6 @@ poll_missing = problem_response("Poll not found.")
 admin_required = problem_response("Administrator access is required.")
 
 
-@polls_bp.after_request
-def prevent_poll_response_caching(response):
-    """Poll results and saved answers depend on the authenticated account."""
-    response.cache_control.no_store = True
-    return response
-
-
 def _visible_poll(poll_id: int, is_admin: bool) -> Poll:
     """Resolve a poll applying the same visibility rule to each read."""
     poll = get_visible_poll(poll_id, is_admin)
@@ -57,8 +50,10 @@ def _visible_poll(poll_id: int, is_admin: bool) -> Poll:
 
 def _ballot_response(poll: Poll):
     """Render questions and options in creation order even after their votes change."""
-    ballot = PollResponse.model_validate(poll)
-    ballot.questions.sort(key=attrgetter("id"))
+    ballot = PollResponse(
+        id=poll.id, title=poll.title, poll_expires=poll.poll_expires,
+        questions=get_poll_questions(poll),
+    )
     for question in ballot.questions:
         question.options.sort(key=attrgetter("id"))
     return jsonify(ballot.model_dump(mode="json"))

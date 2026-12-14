@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 11/1/2026
+Last Modified: 12/14/2026
 
 File Purpose: JWT authentication routes for the project.
 """
@@ -14,6 +14,7 @@ from flask import request, url_for
 from flask_openapi3 import APIBlueprint, Tag
 from flask_jwt_extended import get_jwt_identity, jwt_required
 
+from app.blueprints.api_v1.errors import problem_response
 from app.extensions import db
 from app.models import Users
 from app.services.jwt_service import (
@@ -40,6 +41,9 @@ jwt_bp = APIBlueprint(
     "jwt", __name__, url_prefix="/api/v1/jwt", abp_tags=[jwt_tag],
     validate_response=True,
 )
+
+login_errors = {401: ErrorResponse, 422: problem_response("Request validation failed.")}
+
 
 def _authentication_error():
     """Use the same response for all authentication failures."""
@@ -69,7 +73,7 @@ def prevent_auth_response_caching(response):
 
 @jwt_bp.post(
     "/login/",
-    responses={200: LoginResponse, 401: ErrorResponse},
+    responses={200: LoginResponse, **login_errors},
 )
 def login(body: LoginRequest):
     """Return login tokens or a five-minute mfa_token requiring further verification."""
@@ -102,7 +106,7 @@ def _verify_mfa(body: MFARequest, recovery=False):
 
 @jwt_bp.post(
     "/mfa/verify-totp/",
-    responses={200: TokenResponse, 401: ErrorResponse},
+    responses={200: TokenResponse, **login_errors},
 )
 def verify_totp(body: MFARequest):
     """Finish JWT login with a TOTP token within five minutes of password login."""
@@ -110,7 +114,7 @@ def verify_totp(body: MFARequest):
 
 @jwt_bp.post(
     "/mfa/verify-recovery-code/",
-    responses={200: TokenResponse, 401: ErrorResponse},
+    responses={200: TokenResponse, **login_errors},
 )
 def verify_recovery_code(body: MFARequest):
     """Finish JWT login with a recovery code, consuming it on success."""

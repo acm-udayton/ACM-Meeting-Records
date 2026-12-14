@@ -4,14 +4,14 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 12/13/2026
+Last Modified: 12/14/2026
 
 File Purpose: Request and response schemas for the versioned polls API.
 """
 
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, RootModel, model_validator
 
 from .schemas import DaytonDateTime
 
@@ -23,7 +23,7 @@ class PollPath(BaseModel):
 
 class PollQuestionCreateRequest(BaseModel):
     """Define a free-text, single-choice, or multiple-choice question."""
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
 
     question_text: str = Field(min_length=1, max_length=500)
     is_free_response: bool = False
@@ -143,11 +143,20 @@ class PollTextAnswer(BaseModel):
     response_text: str
 
 
+def _validate_answer(value: object) -> PollChoiceAnswer | PollTextAnswer:
+    """Select the answer model first so validation errors point to the submitted fields."""
+    if isinstance(value, dict) and "response_text" in value:
+        return PollTextAnswer.model_validate(value)
+    return PollChoiceAnswer.model_validate(value)
+
+
 class PollAnswersUpdateRequest(BaseModel):
     """Replace only the supplied answers. Use an empty list to clear a multiple-choice selection."""
     model_config = ConfigDict(extra="forbid")
 
-    answers: list[PollChoiceAnswer | PollTextAnswer] = Field(min_length=1)
+    answers: list[
+        Annotated[PollChoiceAnswer | PollTextAnswer, BeforeValidator(_validate_answer)]
+    ] = Field(min_length=1)
 
     @model_validator(mode="after")
     def validate_unique_questions(self) -> "PollAnswersUpdateRequest":

@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/23/2026
+Last Modified: 12/14/2026
 
 File Purpose: API contracts for managing the current account's MFA methods.
 """
@@ -17,7 +17,7 @@ import pytest
 from flask_jwt_extended import create_access_token
 
 from app.extensions import db
-from app.models import Users
+from app.models import RecoveryCodes, Users
 
 PROFILE = "/api/v1/accounts/me"
 MFA = PROFILE + "/mfa"
@@ -35,7 +35,9 @@ def account_headers(username):
 
 
 @pytest.fixture
-def member(app):
+def member(app, monkeypatch):
+    # Keep generation and verification in the same TOTP time step.
+    monkeypatch.setattr(pyotp.TOTP, "timecode", lambda self, for_time: 60_000_000)
     app.config.update(WTF_CSRF_ENABLED=True, JWT_SECRET_KEY="mfa-api-test-secret-at-least-32-bytes")
     return app.test_client(use_cookies=False), account_headers("member")
 
@@ -48,6 +50,10 @@ def confirmation(setup):
 
 def test_totp_setup_and_removal(member):
     client, headers = member
+    # Codes left behind by a legacy reset must be replaced on enrollment.
+    user = Users.query.filter_by(username="member").one()
+    db.session.add(RecoveryCodes(user_id=user.id, code_hash="stale"))
+    db.session.commit()
     setup = client.post(SETUP, headers=headers)
     assert setup.status_code == 200
     assert setup.cache_control.no_store
@@ -109,6 +115,16 @@ def test_totp_confirmation_requires_matching_setup_and_code(member):
         assert response.status_code == 422
         assert response.mimetype == "application/problem+json"
         assert client.get(PROFILE, headers=auth).json["mfa_active"] is False
+
+
+def test_restarting_or_resetting_mfa_invalidates_pending_setup(member):
+    client, headers = member
+    first = confirmation(client.post(SETUP, headers=headers).json)
+    second = confirmation(client.post(SETUP, headers=headers).json)
+    assert client.put(TOTP, headers=headers, json=first).status_code == 422
+    assert client.delete(MFA, headers=headers).status_code == 204
+    assert client.put(TOTP, headers=headers, json=second).status_code == 422
+    assert client.get(PROFILE, headers=headers).json["totp_active"] is False
 
 
 def test_setup_token_expires_after_five_minutes(member):

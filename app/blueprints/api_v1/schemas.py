@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/28/2026
+Last Modified: 12/14/2026
 
 File Purpose: Request and response schemas for the versioned API.
 """
@@ -12,7 +12,6 @@ File Purpose: Request and response schemas for the versioned API.
 # Standard library imports.
 from datetime import date, datetime
 from typing import Annotated, Literal
-from zoneinfo import ZoneInfo
 
 # Third-party imports.
 from email_validator import validate_email
@@ -24,14 +23,17 @@ from pydantic import (
 )
 from werkzeug.datastructures import FileStorage as WerkzeugFileStorage
 
-DAYTON_TIMEZONE = ZoneInfo("America/New_York")
+from app.utils import DAYTON_TIMEZONE
 
 
 def dayton_time(value: datetime) -> datetime:
     """Interpret stored naive timestamps as Dayton time, including DST."""
     if value.tzinfo is None:
         return value.replace(tzinfo=DAYTON_TIMEZONE)
-    return value.astimezone(DAYTON_TIMEZONE)
+    try:
+        return value.astimezone(DAYTON_TIMEZONE)
+    except OverflowError as error:
+        raise ValueError("Time is outside the supported date range.") from error
 
 
 DaytonDateTime = Annotated[datetime, AfterValidator(dayton_time)]
@@ -72,7 +74,7 @@ class MeetingCreateRequest(BaseModel):
 
     title: str = Field(min_length=1, max_length=128)
     description: str = Field(min_length=1, max_length=250)
-    admin_only: bool = False
+    admin_only: bool = Field(default=False, strict=True)
 
 
 class MeetingTimesUpdateRequest(BaseModel):
@@ -91,7 +93,7 @@ class MeetingTimesUpdateRequest(BaseModel):
     def normalize_meeting_time(cls, value: datetime | None) -> datetime | None:
         """Convert offset-aware input to the database's naive Dayton timestamps."""
         if value is not None and value.tzinfo is not None:
-            return value.astimezone(DAYTON_TIMEZONE).replace(tzinfo=None)
+            return dayton_time(value).replace(tzinfo=None)
         return value
 
     @model_validator(mode="after")
@@ -225,8 +227,8 @@ class PasswordRequest(BaseModel):
 class AccountRegistrationRequest(PasswordRequest):
     """Account registration data, subject to the site's username policy."""
     username: str = Field(
-        min_length=1, max_length=250,
-        description="Email address, or a username up to 64 characters when email is not required.",
+        min_length=1, max_length=64,
+        description="An email address or a username, depending on the site settings.",
     )
     recaptcha_token: str = Field(
         default="", repr=False,
@@ -244,8 +246,6 @@ class AccountRegistrationRequest(PasswordRequest):
                 required_domain = current_app.config["USERNAME_EMAIL_DOMAIN"]
                 if value.rsplit("@", 1)[1] != required_domain:
                     raise ValueError(f"Email must be from the domain {required_domain}")
-        elif len(value) > 64:
-            raise ValueError("Username must be at most 64 characters long.")
         return value
 
 
@@ -288,7 +288,7 @@ class TotpSetupResponse(BaseModel):
     """Authenticator provisioning details for a pending enrollment."""
     setup_token: str = Field(
         repr=False,
-        description="Valid for five minutes, even if setup restarts or MFA is disabled.",
+        description="Valid for five minutes, until setup restarts or MFA is disabled.",
     )
     provisioning_uri: str = Field(repr=False, description="otpauth URI for the authenticator app.")
 

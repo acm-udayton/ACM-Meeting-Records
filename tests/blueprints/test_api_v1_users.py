@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 11/28/2026
+Last Modified: 12/14/2026
 
 File Purpose: API tests for user administration.
 """
@@ -52,6 +52,8 @@ def test_users_overview(app, accounts):
     meetings[0].admin_only = None
     member.mfa_active = None
     db.session.add_all(Attendees(username=member.username, meeting=m.id) for m in meetings)
+    # Older meetings may have duplicate check-ins for the same member.
+    db.session.add(Attendees(username=member.username, meeting=meetings[0].id))
     db.session.commit()
     overview = client.get(BASE, headers=headers)
     assert overview.status_code == 200
@@ -59,7 +61,8 @@ def test_users_overview(app, accounts):
     assert overview.json["most_recent_meeting_date"] == "2026-07-01T13:00:00-04:00"
     assert overview.json["active_user_count"] == 2
     staff, attendee = overview.json["users"]
-    assert staff["id"] == admin.id and staff["last_checkin"] is None
+    assert staff["id"] == admin.id
+    assert staff["meetings_attended"] == 0 and staff["last_checkin"] is None
     assert attendee == {
         "id": member.id, "username": "member", "role": "user", "activated": True,
         "start_semester": "FA 2025", "grad_semester": None, "mfa_active": False,
@@ -68,6 +71,12 @@ def test_users_overview(app, accounts):
     filtered = client.get(BASE, headers=headers, query_string={"since": "2026-11-28"})
     assert filtered.json == {**overview.json, "total_meetings": 1}
     assert client.get(BASE + "?since=bad-date", headers=headers).status_code == 422
+
+    db.session.add(Attendees(username=admin.username, meeting=meetings[0].id))
+    db.session.commit()
+    staff = client.get(BASE, headers=headers).json["users"][0]
+    assert staff["meetings_attended"] == 1
+    assert staff["last_checkin"] == "2026-07-01T13:00:00-04:00"
 
 
 def test_admin_changes_role_and_activation(app, accounts):
@@ -87,6 +96,11 @@ def test_admin_changes_role_and_activation(app, accounts):
     assert client.get(BASE, headers=member_headers).status_code == 403
     own_role = client.put(f"{BASE}/{admin.id}/role", headers=headers, json={"role": "user"})
     assert own_role.status_code == 409
+    own_activation = client.put(
+        f"{BASE}/{admin.id}/activation", headers=headers, json={"activated": False},
+    )
+    assert own_activation.status_code == 409
+    assert client.get(BASE, headers=headers).status_code == 200
     assert client.put(role_url, headers=headers, json={"role": "invalid"}).status_code == 422
 
     for active in (False, False, True):

@@ -4,18 +4,19 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Ethan Lally (github.com/ethanlally)
-Last Modified: 12/13/2026
+Last Modified: 12/14/2026
 
 File Purpose: API contracts for poll management, results and personal responses.
 """
 
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 from flask_jwt_extended import create_access_token
 
 from app.extensions import db
-from app.models import Poll, PollFreeResponse, PollVoter, Users
+from app.models import Poll, PollFreeResponse, PollOption, PollVoter, Users
 
 BASE = "/api/v1/polls"
 BALLOT = {
@@ -75,6 +76,7 @@ def test_poll_creation_validation(access):
     for changes in (
         {"title": " "}, {"poll_expires": "2000-01-01T09:00:00"}, {"questions": []},
         {"questions": [{"question_text": "Choice with no options"}]},
+        {"questions": [{**BALLOT["questions"][0], "private_vote": "false"}]},
         {"questions": [{"question_text": "Free text", "is_free_response": True, "options": ["A"]}]},
     ):
         response = client.post(BASE, headers=admin, json={**BALLOT, **changes})
@@ -85,17 +87,17 @@ def test_poll_creation_validation(access):
 
 def test_poll_results_and_personal_answers(access):
     client, admin, member = access
-    poll_id = client.post(BASE, headers=admin, json=BALLOT).json["id"]
-    poll = db.session.get(Poll, poll_id)
-    public, private, free = poll.questions
+    poll = client.post(BASE, headers=admin, json=BALLOT).json
+    poll_id = poll["id"]
+    public, private, free = poll["questions"]
     member_id = Users.query.filter_by(username="member").one().id
-    selected = public.options[0]
-    selected.votes = 1
-    private.options[0].votes = 1
+    selected = public["options"][0]["id"]
+    db.session.get(PollOption, selected).votes = 1
+    db.session.get(PollOption, private["options"][0]["id"]).votes = 1
     db.session.add_all([
         # Older voter records identify their poll through the question.
-        PollVoter(user_id=member_id, question_id=public.id, option_id=selected.id),
-        PollFreeResponse(user_id=member_id, question_id=free.id, response_text="More workshops",
+        PollVoter(user_id=member_id, question_id=public["id"], option_id=selected),
+        PollFreeResponse(user_id=member_id, question_id=free["id"], response_text="More workshops",
                          created_at=datetime(2026, 1, 15, 9)),
     ])
     db.session.commit()
@@ -104,21 +106,20 @@ def test_poll_results_and_personal_answers(access):
     results = client.get(url + "/results", headers=member)
     assert results.status_code == 200
     assert results.json == {"poll_id": poll_id, "questions": [{
-        "question_id": public.id, "question_text": "Days?", "options": [
-            {"id": option.id, "option_text": option.option_text, "votes": option.votes}
-            for option in public.options
+        "question_id": public["id"], "question_text": "Days?", "options": [
+            {**public["options"][0], "votes": 1}, {**public["options"][1], "votes": 0},
         ],
     }]}
     all_results = client.get(url + "/results", headers=admin).json["questions"]
-    assert [row["question_id"] for row in all_results] == [public.id, private.id, free.id]
+    assert [row["question_id"] for row in all_results] == [public["id"], private["id"], free["id"]]
     assert all_results[1]["options"][0]["votes"] == 1
     assert all_results[2]["free_responses"] == [
         {"response_text": "More workshops", "created_at": "2026-01-15T09:00:00-05:00"},
     ]
     own = url + "/responses/me"
     assert client.get(own, headers=member).json == {"poll_id": poll_id, "answers": [
-        {"question_id": public.id, "option_ids": [selected.id]},
-        {"question_id": free.id, "response_text": "More workshops"},
+        {"question_id": public["id"], "option_ids": [selected]},
+        {"question_id": free["id"], "response_text": "More workshops"},
     ]}
     assert client.get(own, headers=admin).json == {"poll_id": poll_id, "answers": []}
 
@@ -134,13 +135,18 @@ def test_patch_poll_answers(access):
         {"question_id": single["id"], "option_ids": [single["options"][0]["id"]]},
         {"question_id": free["id"], "response_text": "More workshops"},
     ]
+    dayton = ZoneInfo("America/New_York")
+    before = datetime.now(dayton).replace(microsecond=0)
     for submitted in (answers, answers, [answers[2]]):
         response = client.patch(own, headers=member, json={"answers": submitted})
         assert response.status_code == 200
         assert response.json == {"poll_id": poll["id"], "answers": answers}
     results = client.get(url + "/results", headers=admin).json["questions"]
     assert [o["votes"] for o in results[0]["options"]] == [1, 1]
-    assert len(results[2]["free_responses"]) == 1
+    (written,) = results[2]["free_responses"]
+    created = datetime.fromisoformat(written["created_at"])
+    assert before <= created <= datetime.now(dayton)
+    assert created.utcoffset() == created.astimezone(dayton).utcoffset()
 
     clear = {"question_id": multiple["id"], "option_ids": []}
     change = {"question_id": single["id"], "option_ids": [single["options"][1]["id"]]}
@@ -161,6 +167,10 @@ def test_invalid_poll_answers_leave_no_votes(access):
     multiple, single, free = poll["questions"]
     choice = multiple["options"][0]["id"]
     valid = {"question_id": multiple["id"], "option_ids": [choice]}
+    bad_type = {"answers": [{**valid, "option_ids": [str(choice)]}]}
+    response = client.patch(own, headers=member, json=bad_type)
+    assert response.status_code == 422
+    assert response.json["errors"] == {"/answers/0/option_ids/0": ["int_type"]}
     for answers in (
         [valid, valid],
         [{**valid, "option_ids": [choice, choice]}],

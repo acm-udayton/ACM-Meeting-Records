@@ -4,7 +4,7 @@
 """
 Project Name: ACM-Meeting-Records
 Project Author(s): Joseph Lefkovitz (github.com/lefkovitz)
-Last Modified: 12/13/2026
+Last Modified: 12/14/2026
 
 File Purpose: Polls service for the project.
 """
@@ -14,15 +14,16 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from operator import attrgetter
-from zoneinfo import ZoneInfo
 
 # Third-party imports.
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import selectinload
 
 # Local application imports.
 from app.extensions import db
 from app.models import Poll, PollFreeResponse, PollOption, PollQuestion, PollVoter
 from app.services.main_service import MainResultStatus, handle_frq, handle_mcq
+from app.utils import dayton_now
 
 
 class PollResultStatus(str, Enum):
@@ -56,8 +57,7 @@ def _visible_polls_query(is_admin: bool):
     """Administrators can manage expired polls; members can view open polls."""
     query = Poll.query
     if not is_admin:
-        now = datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None)
-        query = query.filter(Poll.poll_expires.is_(None) | (Poll.poll_expires > now))
+        query = query.filter(Poll.poll_expires.is_(None) | (Poll.poll_expires > dayton_now()))
     return query
 
 
@@ -71,10 +71,20 @@ def get_visible_poll(poll_id: int, is_admin: bool) -> Poll | None:
     return _visible_polls_query(is_admin).filter_by(id=poll_id).first()
 
 
+def get_poll_questions(poll: Poll, *, include_responses: bool = False) -> list[PollQuestion]:
+    """Load ordered ballot questions and their options in batches."""
+    query = PollQuestion.query.filter_by(poll_id=poll.id).options(
+        selectinload(PollQuestion.options)
+    )
+    if include_responses:
+        query = query.options(selectinload(PollQuestion.free_responses))
+    return query.order_by(PollQuestion.id).all()
+
+
 def get_poll_results(poll: Poll, is_admin: bool) -> dict:
     """Return visible option totals and administrator-only written responses."""
     questions = []
-    for question in sorted(poll.questions, key=attrgetter("id")):
+    for question in get_poll_questions(poll, include_responses=is_admin):
         if not is_admin and (question.private_vote or question.is_free_response):
             continue
 
@@ -133,11 +143,10 @@ def update_poll_answers(poll_id: int, user_id: int, answers: list[dict]) -> Poll
     poll = db.session.get(Poll, poll_id, with_for_update=True)
     if poll is None:
         return PollOperationResult(statuses=(PollResultStatus.POLL_NOT_FOUND,))
-    now = datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None)
-    if poll.poll_expires and poll.poll_expires <= now:
+    if poll.poll_expires and poll.poll_expires <= dayton_now():
         return PollOperationResult(statuses=(PollResultStatus.POLL_EXPIRED,))
 
-    questions = {question.id: question for question in poll.questions}
+    questions = {question.id: question for question in get_poll_questions(poll)}
     for answer in answers:
         question = questions.get(answer["question_id"])
         if not _valid_poll_answer(question, answer):
@@ -188,8 +197,7 @@ def create_poll(
     questions: list[dict[str, object]],
 ) -> PollOperationResult:
     """Create a new poll and its nested questions/options."""
-    now = datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None)
-    if poll_expires is not None and poll_expires <= now:
+    if poll_expires is not None and poll_expires <= dayton_now():
         return PollOperationResult(statuses=(PollResultStatus.INVALID_POLL_EXPIRATION,))
 
     poll = Poll()
